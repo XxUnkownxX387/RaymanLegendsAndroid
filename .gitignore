@@ -3,6 +3,9 @@
 # ---------------------------------------------------------------------------
 build/
 **/build/
+# Exception : documentation de build (pas un répertoire de sortie).
+!docs/build/
+!docs/build/**
 .gradle/
 .cxx/
 .externalNativeBuild/
@@ -19,9 +22,13 @@ compile_commands.json
 *.aab
 *.aar
 *.jar
+!gradle/wrapper/gradle-wrapper.jar
 *.class
 *.dSYM/
 *.map
+.kotlin/
+__pycache__/
+*.py[cod]
 
 # ---------------------------------------------------------------------------
 # Fichiers de jeu — NE JAMAIS COMMITTER
