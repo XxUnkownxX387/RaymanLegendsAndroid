@@ -1,0 +1,81 @@
+# ---------------------------------------------------------------------------
+# Build / IDE
+# ---------------------------------------------------------------------------
+build/
+**/build/
+.gradle/
+.cxx/
+.externalNativeBuild/
+local.properties
+*.iml
+.idea/
+.vscode/
+out/
+cmake-build-*/
+compile_commands.json
+
+# Artefacts
+*.apk
+*.aab
+*.aar
+*.jar
+*.class
+*.dSYM/
+*.map
+
+# ---------------------------------------------------------------------------
+# Fichiers de jeu — NE JAMAIS COMMITTER
+# Le dépôt ne doit contenir aucune donnée propriétaire.
+# ---------------------------------------------------------------------------
+private/
+game/
+dumps/
+romfs/
+exefs/
+*.nso
+*.nro
+*.nca
+*.nsp
+*.xci
+*.xcz
+*.kip
+*.tik
+*.cert
+*.ipk
+*.bik
+*.binka
+*.pck
+*.bnk
+*.wem
+*.wav
+*.dds
+*.astc
+
+# Clés / secrets
+*.keys
+prod.keys
+title.keys
+console.dat
+*.pem
+*.p12
+*.jks
+*.keystore
+.env
+secrets.properties
+
+# ---------------------------------------------------------------------------
+# Code et assets dérivés du jeu — générés localement, jamais versionnés
+# ---------------------------------------------------------------------------
+/generated/
+/recomp/generated/
+/tools/out/
+*.spv
+*.spirv
+spirv_ubo/
+
+# Logs / temporaires
+*.log
+logs/
+tmp/
+.cache/
+ccache/
