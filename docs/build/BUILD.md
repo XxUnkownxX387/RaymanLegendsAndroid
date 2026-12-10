@@ -32,14 +32,34 @@ Le build ne télécharge ni ne lit aucune donnée de jeu. L'APK contient uniquem
 - `lib/arm64-v8a/libc++_shared.so` (STL du NDK) ;
 - les ressources de l'application (nom, manifeste).
 
+### 2.1 Release signé
+
+Le build release exige le keystore permanent et quatre variables d'environnement :
+
+```bash
+export ANDROID_KEYSTORE_FILE=/chemin/hors/depot/raylegends-release.jks
+export ANDROID_KEYSTORE_PASSWORD='…'
+export ANDROID_KEY_ALIAS='raylegends'
+export ANDROID_KEY_PASSWORD='…'
+./gradlew assembleRelease
+```
+
+Sans ces variables, l'APK release n'est **pas signé** : aucune clé debug n'est utilisée
+comme repli. Tant que les secrets GitHub ne sont pas configurés, la CI ignore le job
+release et ne produit qu'un APK debug explicitement temporaire. Procédure complète,
+sauvegarde et vérification de continuité : [`SIGNING.md`](SIGNING.md).
+
 Vérifications statiques utiles :
 
 ```bash
 # ABI, package, activité, minSdk/targetSdk
 aapt2 dump badging app/build/outputs/apk/debug/app-debug.apk
 
-# Signature debug
+# Signature debug (APK temporaire)
 apksigner verify --print-certs app/build/outputs/apk/debug/app-debug.apk
+
+# Signature release permanente
+apksigner verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
 
 # Dépendances natives (extraire d'abord lib/)
 unzip -o app/build/outputs/apk/debug/app-debug.apk 'lib/*' -d /tmp/rl-apk
@@ -64,12 +84,15 @@ développement** (celle-ci tourne dans un bac à sable sans droit d'installation
 
 ```bash
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb shell am start -n io.github.xxunkownxx387.raylegends/.MainActivity
+adb shell am start -n com.raylegends.beta/.MainActivity
 sleep 2
 adb exec-out screencap -p > screen.png
 adb logcat -d -s RLPort
-adb shell am force-stop io.github.xxunkownxx387.raylegends
+adb shell am force-stop com.raylegends.beta
 ```
+
+Pour tester un APK release signé, remplacer `app-debug.apk` par
+`app/build/outputs/apk/release/app-release.apk`.
 
 Résultat attendu :
 

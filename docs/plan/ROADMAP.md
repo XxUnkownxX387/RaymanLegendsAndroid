@@ -9,7 +9,7 @@ est **réellement** fait. Aucune étape n'est déclarée terminée sans preuve e
 | Étape | Contenu | État |
 |---|---|---|
 | 0 | Audit technique, état de l'art, choix d'architecture | **Terminée** (commit `078d269`) |
-| 1 | Socle du dépôt, application Vulkan minimale, inspecteur, CI à blanc | **Livrée localement** — CI non poussée, test appareil à faire |
+| 1 | Socle du dépôt, application Vulkan minimale, inspecteur, CI, identité et signature | **Livrée et CI verte** — test appareil à faire ; release permanente en attente des secrets |
 | 2 | Inspection du dump réel (ExeFS/RomFS 1.0 et 1.2) | En attente des fichiers de l'utilisateur |
 | 3 | Lifter + exécution « hello world » du code invité | Non commencée |
 | 4 | Boot du jeu sur desktop (titre) | Non commencée |
@@ -31,28 +31,34 @@ est **réellement** fait. Aucune étape n'est déclarée terminée sans preuve e
 - [x] Runtime Vulkan qui initialise instance/surface/device/swapchain et présente
       une couleur unie `#FF7A1A`
 - [x] `tools/rlinspect` : NSO0, NPDM, inventaire RomFS, rapport JSON de métadonnées
-- [x] Tests `unittest` sur fixtures synthétiques + garde-fou Git
-- [x] Workflow CI (build APK debug, tests, artefacts APK + symboles, sans secret)
-- [x] Documentation architecture / roadmap / veille / build / notices
+- [x] Tests `unittest` sur fixtures synthétiques + garde-fous Git et identité
+- [x] Identité Android stable `com.raylegends.beta` (Kotlin, manifeste, symboles JNI)
+- [x] Signature release conditionnelle par secrets, sans clé debug de repli
+- [x] Workflow CI (tests, APK debug temporaire, APK release signé conditionnel, artefacts)
+- [x] Documentation architecture / roadmap / veille / build / signature / notices
 
 ### Vérifications exécutées
 
 | Critère | Résultat |
 |---|---|
 | `./gradlew assembleDebug` produit un APK | **Oui**, APK signé debug, `arm64-v8a` seul |
-| Tests unitaires | **12/12 OK** |
-| APK cohérent (package, activité, `minSdk` 26, `targetSdk` 36, Vulkan requis) | **Oui**, vérifié avec `aapt2` |
+| Tests unitaires | **18/18 OK** |
+| APK cohérent (package `com.raylegends.beta`, activité, `minSdk` 26, `targetSdk` 36) | **Oui**, vérifié avec `aapt2` |
 | Signature debug valide | **Oui**, vérifiée avec `apksigner` |
+| Signature release avec un keystore jetable hors dépôt | **Oui**, `apksigner verify` OK, certificat contrôlé, keystore supprimé |
+| Release sans variables de signature | **Oui**, `signingReport` confirme `release` non signé (aucune clé debug de repli) |
 | Aucun fichier ignoré suivi par Git | **Oui**, test dédié |
 | `rlinspect` sur fixtures synthétiques | **Oui** |
-| CI au vert | **À vérifier après push autorisé** |
+| CI au vert (socle, run `48542759057`) | **Oui** ; workflow release à valider après ajout des secrets |
+| Release signée permanente en CI | **En attente** du keystore et des quatre secrets |
 | Ouverture de l'APK et couleur unie sur Xiaomi 15T | **À exécuter par l'utilisateur** (procédure fournie) |
 
-### Pourquoi la CI et le test appareil ne sont pas cochés ici
+### Ce qui reste à vérifier
 
-- La CI ne peut être validée qu'après un `push` sur GitHub, qui exige l'accord explicite
-  de l'utilisateur. Le YAML est écrit et buildé localement, mais un workflow non poussé
-  n'est pas un workflow vérifié.
+- La CI du socle est verte (run `48542759057`, tests + APK debug). Le job release
+  permanent ne pourra être validé qu'après création, sauvegarde hors dépôt et ajout des
+  quatre secrets GitHub. Tant qu'ils manquent, il est ignoré avec un avertissement et la
+  CI reste verte.
 - La session de développement tourne dans un bac à sable sans privilèges d'installation :
   `pm install`, `am start` et `screencap` y sont refusés par le système. Le test
   d'affichage est donc documenté comme **test utilisateur**, avec la couleur attendue et
@@ -90,6 +96,7 @@ Aucun fichier du jeu ne doit être ajouté au dépôt.
 
 Les risques techniques restent ceux de l'audit (§12). Les deux risques de processus sont :
 
-- **validation CI retardée** tant qu'aucun push n'est autorisé ;
+- **validation de la release permanente** : elle dépend de la création et de la
+  sauvegarde du keystore par l'utilisateur, puis de l'ajout des secrets GitHub ;
 - **validation appareil manuelle** : elle dépend de l'utilisateur et ne peut pas être
   automatisée depuis cette session.

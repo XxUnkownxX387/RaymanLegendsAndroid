@@ -16,6 +16,12 @@ FORBIDDEN_SUFFIXES = {
 
 FORBIDDEN_NAMES = {"prod.keys", "title.keys", "console.dat"}
 
+# Keystores et leur encodage Base64 : jamais versionnés, même en fixture.
+FORBIDDEN_SECRET_SUFFIXES = (
+    ".jks", ".keystore", ".p12",
+    ".jks.b64", ".keystore.b64", ".p12.b64",
+)
+
 
 class RepoHygieneTests(unittest.TestCase):
     def test_no_game_files_tracked(self) -> None:
@@ -29,9 +35,13 @@ class RepoHygieneTests(unittest.TestCase):
         offenders: list[str] = []
         for line in result.stdout.splitlines():
             path = Path(line)
-            if path.suffix.lower() in FORBIDDEN_SUFFIXES or path.name in FORBIDDEN_NAMES:
+            if (
+                path.suffix.lower() in FORBIDDEN_SUFFIXES
+                or path.name in FORBIDDEN_NAMES
+                or path.name.endswith(FORBIDDEN_SECRET_SUFFIXES)
+            ):
                 offenders.append(line)
-        self.assertEqual(offenders, [], f"fichiers de jeu suivis par Git : {offenders}")
+        self.assertEqual(offenders, [], f"fichiers interdits suivis par Git : {offenders}")
 
 
 if __name__ == "__main__":

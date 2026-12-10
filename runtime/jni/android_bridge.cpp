@@ -14,8 +14,8 @@ std::unique_ptr<rl::HelloVulkan> g_vulkan;
 } // namespace
 
 extern "C" JNIEXPORT void JNICALL
-Java_io_github_xxunkownxx387_raylegends_MainActivity_nativeStart(JNIEnv* env, jobject /*thiz*/,
-                                                                 jobject surface) {
+Java_com_raylegends_beta_MainActivity_nativeStart(JNIEnv* env, jobject /*thiz*/,
+                                                 jobject surface) {
     if (surface == nullptr) {
         return;
     }
@@ -38,7 +38,7 @@ Java_io_github_xxunkownxx387_raylegends_MainActivity_nativeStart(JNIEnv* env, jo
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_io_github_xxunkownxx387_raylegends_MainActivity_nativeStop(JNIEnv* /*env*/, jobject /*thiz*/) {
+Java_com_raylegends_beta_MainActivity_nativeStop(JNIEnv* /*env*/, jobject /*thiz*/) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_vulkan) {
         g_vulkan->stop();

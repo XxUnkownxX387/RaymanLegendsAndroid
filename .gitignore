@@ -67,6 +67,9 @@ console.dat
 *.p12
 *.jks
 *.keystore
+*.jks.b64
+*.keystore.b64
+*.p12.b64
 .env
 secrets.properties
 

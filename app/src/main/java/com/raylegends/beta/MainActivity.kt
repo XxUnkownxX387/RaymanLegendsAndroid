@@ -1,4 +1,4 @@
-package io.github.xxunkownxx387.raylegends
+package com.raylegends.beta
 
 import android.app.Activity
 import android.os.Build

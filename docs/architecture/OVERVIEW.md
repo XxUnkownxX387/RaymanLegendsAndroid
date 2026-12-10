@@ -114,11 +114,13 @@ Aucune dépendance AndroidX : l'application utilise `android.app.Activity` et
 
 | Vérification | État |
 |---|---|
-| `python3 -m unittest discover -s tests` | Exécuté, 12 tests OK |
+| `python3 -m unittest discover -s tests` | Exécuté, 18 tests OK |
 | `./gradlew assembleDebug` | Exécuté, APK produit |
-| APK : package, activité, `minSdk`, signature debug, ABI unique | Vérifié statiquement (`aapt2`, `apksigner`, `llvm-readelf`) |
+| APK : package `com.raylegends.beta`, activité, `minSdk`, signature debug, ABI unique | Vérifié statiquement (`aapt2`, `apksigner`, `llvm-readelf`) |
+| Signature release avec un keystore jetable hors dépôt | Vérifiée (`apksigner`), certificat contrôlé, keystore supprimé |
+| Release sans variables de signature | Non signée, aucune clé debug de repli (`signingReport`) |
 | Installation et affichage sur le Xiaomi 15T | **Non exécuté ici** (session sans privilèges d'installation) — procédure dans [`docs/build/BUILD.md`](../build/BUILD.md) |
-| CI GitHub Actions au vert | **Non vérifiable sans push autorisé** |
+| CI GitHub Actions au vert (socle, run `48542759057`) | **Oui** ; release permanente à valider après ajout des secrets |
 
 Détail de l'environnement de build local et de la procédure de test appareil :
 [`docs/build/BUILD.md`](../build/BUILD.md).

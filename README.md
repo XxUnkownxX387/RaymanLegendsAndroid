@@ -12,6 +12,7 @@ Switch), à partir des fichiers du jeu fournis par l'utilisateur.
 - Architecture actuelle : [`docs/architecture/OVERVIEW.md`](docs/architecture/OVERVIEW.md)
 - Feuille de route : [`docs/plan/ROADMAP.md`](docs/plan/ROADMAP.md)
 - Build et test appareil : [`docs/build/BUILD.md`](docs/build/BUILD.md)
+- Signature permanente et migration d'identité : [`docs/build/SIGNING.md`](docs/build/SIGNING.md)
 - Veille projets : [`docs/research/PROJECTS.md`](docs/research/PROJECTS.md)
 
 ## Cible
@@ -31,8 +32,10 @@ Switch), à partir des fichiers du jeu fournis par l'utilisateur.
 | `app/` — activité Kotlin plein écran + `SurfaceView` | Implémenté |
 | `runtime/` — Vulkan C++20 : instance, surface, swapchain, couleur unie `#FF7A1A` | Implémenté |
 | `tools/rlinspect` — métadonnées NSO0/NPDM/RomFS | Implémenté, testé sur fixtures |
-| `tests/` — 12 tests `unittest` + garde-fou Git | OK |
-| `.github/workflows/ci.yml` — build + tests + artefacts | Écrit, **non exécuté** (push non autorisé) |
+| `tests/` — 18 tests `unittest` + garde-fous Git/identité | OK |
+| Identité Android `com.raylegends.beta` | Figée, test anti-régression |
+| Signature release permanente | Configurée par secrets, en attente du keystore utilisateur |
+| `.github/workflows/ci.yml` — tests, APK debug temporaire, APK release conditionnel | CI socle verte (run `48542759057`) ; release à valider après secrets |
 | Moteur, lifter, audio, entrées | Non commencés |
 
 ## Quick start
@@ -41,8 +44,11 @@ Switch), à partir des fichiers du jeu fournis par l'utilisateur.
 # Tests (fixtures synthétiques uniquement)
 python3 -m unittest discover -s tests -v
 
-# APK debug arm64-v8a
+# APK debug arm64-v8a (temporaire, jamais pour une release conservée)
 ./gradlew assembleDebug
+
+# APK release signé (nécessite le keystore permanent, voir SIGNING.md)
+./gradlew assembleRelease
 
 # Inspection locale d'un ExeFS/RomFS déjà extrait (métadonnées seulement)
 python3 -m tools.rlinspect --exefs ./exefs --romfs ./romfs --pretty --out report.json
