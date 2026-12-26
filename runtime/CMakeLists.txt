@@ -107,7 +107,8 @@ add_library(main SHARED ${RT_BASE} ${MAIN_EXTRA} ${VOLTK_SRC} ${LZMA_SRC} ${IMGU
 
 # include dirs and compile definitions, for both (the base sources are in both)
 set(RL_INCLUDE_DIRS ${R}/runtime ${R}/runtime/nvn ${IMGUI} ${IMGUI}/backends ${DEPS}/include
-                       ${DEPS}/volk ${RLG1_GEN_DIR} ${R}/third_party/smaa/Textures ${R}/android/common ${R}/runtime/nvn/vulkan)
+                       ${DEPS}/volk ${RLG1_GEN_DIR} ${R}/third_party/smaa/Textures ${R}/android/common
+                       ${R}/runtime/nvn/vulkan ${R}/third_party/libadrenotools/include)
 set(RL_DEFS VK_NO_PROTOTYPES VK_USE_PLATFORM_ANDROID_KHR IMGUI_IMPL_VULKAN_USE_VOLK
                VMA_STATIC_VULKAN_FUNCTIONS=0 VMA_DYNAMIC_VULKAN_FUNCTIONS=1 LARECOMP_NO_FFMPEG)
 set(RL_BENCHMARK_INC ${CMAKE_BINARY_DIR}/benchmark)
@@ -121,7 +122,7 @@ target_compile_options(rl_runtime PRIVATE -O2 -g -fno-strict-aliasing -Wall -Wno
     $<$<COMPILE_LANGUAGE:CXX>:-std=c++17>)
 target_compile_options(main PRIVATE -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Wno-format
     $<$<COMPILE_LANGUAGE:CXX>:-std=c++17>)
-target_link_libraries(rl_runtime PRIVATE android log dl m)
+target_link_libraries(rl_runtime PRIVATE android log dl m adrenotools)
 target_link_libraries(main PRIVATE SDL3 shaderc_shared adrenotools coop_opus android log dl m)
 # (runtime/hle.h, ipc.h, main.c: tables in named sections found through __start_ / __stop_ symbols)
 target_link_options(main PRIVATE -Wl,-z,nostart-stop-gc)

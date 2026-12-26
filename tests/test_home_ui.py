@@ -560,7 +560,7 @@ class HomeUiTests(unittest.TestCase):
             self.assertNotIn("botw", read(path).lower(), f"référence tierce dans {path.name}")
 
     def test_old_identity_is_not_reintroduced(self) -> None:
-        legacy = "io.github.xxunkownxx387.raylegends"
+        legacy = "io." + "github." + "xxunkownxx387" + ".raylegends"
         for path in APP.rglob("*.kt"):
             self.assertNotIn(legacy, read(path))
 
