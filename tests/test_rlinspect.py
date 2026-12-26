@@ -218,9 +218,40 @@ class AntiGameControlTests(unittest.TestCase):
 
     def test_rlcheck_config_without_apk(self) -> None:
         import rlcheck
+        from unittest.mock import patch
 
-        self.assertEqual(rlcheck.check_gradle_config(), [])
-        self.assertEqual(rlcheck.find_apks(), [])
+        # Isole le test du dossier de build (un APK peut exister après assembleDebug).
+        with patch.object(rlcheck, "find_apks", return_value=[]):
+            self.assertEqual(rlcheck.check_gradle_config(), [])
+            self.assertEqual(rlcheck.find_apks(), [])
+
+    def test_rlcheck_apk_accepts_libs_under_arm64_dir(self) -> None:
+        import rlcheck
+        import zipfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            apk = Path(td) / "fake.apk"
+            with zipfile.ZipFile(apk, "w") as z:
+                for lib in sorted(rlcheck.EXPECTED_APK_LIBS):
+                    z.writestr(f"lib/arm64-v8a/{lib}", b"")
+            with patch.object(rlcheck, "apk_manifest_package", return_value="com.raylegends.beta"):
+                violations = rlcheck.check_apk(apk)
+            self.assertEqual(violations, [])
+
+    def test_rlcheck_apk_flags_missing_lib(self) -> None:
+        import rlcheck
+        import zipfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            apk = Path(td) / "fake.apk"
+            with zipfile.ZipFile(apk, "w") as z:
+                for lib in sorted(rlcheck.EXPECTED_APK_LIBS)[:-1]:
+                    z.writestr(f"lib/arm64-v8a/{lib}", b"")
+            with patch.object(rlcheck, "apk_manifest_package", return_value="com.raylegends.beta"):
+                violations = rlcheck.check_apk(apk)
+            self.assertTrue(any("libshaderc_shared.so" in v for v in violations), violations)
 
 
 if __name__ == "__main__":

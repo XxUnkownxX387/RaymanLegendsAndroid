@@ -200,7 +200,8 @@ def check_apk(apk: Path) -> list[str]:
             names = z.namelist()
             for entry in names:
                 violations.extend(apk_entry_violations(entry))
-            missing = sorted(EXPECTED_APK_LIBS - set(names))
+            basenames = {PurePosixPath(n).name for n in names}
+            missing = sorted(set(EXPECTED_APK_LIBS) - basenames)
             if missing:
                 violations.append(
                     f"bibliothèque attendue absente de l'APK : {', '.join(missing)}"
