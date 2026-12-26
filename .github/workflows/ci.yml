@@ -125,6 +125,9 @@ jobs:
             "ndk;30.0.16248370" \
             "cmake;3.30.4"
 
+      - name: deps
+        run: bash android/deps/build_deps.sh
+
       - name: Vérifier la présence des secrets de signature
         id: check
         env:
