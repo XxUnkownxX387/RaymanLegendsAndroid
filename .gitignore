@@ -31,6 +31,8 @@ android/deps/out/
 *.class
 *.dSYM/
 *.map
+# Exception : version script du hook adrenotools (référencé par runtime/CMakeLists.txt).
+!android/common/hook_impl.map
 .kotlin/
 __pycache__/
 *.py[cod]
