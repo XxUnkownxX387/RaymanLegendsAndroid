@@ -1,0 +1,204 @@
+package com.raylegends.beta;
+
+import android.content.res.AssetManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Os;
+import android.util.Log;
+
+import org.libsdl.app.SDLActivity;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+
+/**
+ * Activité SDL du runtime natif.
+ *
+ * Le code natif (runtime/main.c, chargé par libmain.so via SDL) est démarré par
+ * SDLActivity : cette activité prépare ce que le code natif attend avant
+ * super.onCreate(...) :
+ * - les variables d'environnement (LARECOMP_*) ;
+ * - les assets "res" copiés dans <filesDir>/res (ex. res/DejaVuSans.ttf).
+ *
+ * Les callbacks JNI du natif (runtime/platform/android.c, runtime/ui/mods_tab.mm,
+ * runtime/ui/coop_menu.mm) sont des stubs no-op ici : le natif les résout par
+ * nom via GetStaticMethodID / GetMethodID sur la classe de l'activité.
+ */
+public class GameActivity extends SDLActivity {
+
+    private static final String TAG = "GameActivity";
+
+    @Override
+    protected String[] getLibraries() {
+        // SDL charge aussi libshaderc_shared.so (les shaders du runtime) ;
+        // "main" est le runtime lui-même (libmain.so).
+        return new String[] { "SDL3", "shaderc_shared", "main" };
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        // 1) Variables d'environnement AVANT super.onCreate : le code natif les lit
+        //    au démarrage (getenv), notamment LARECOMP_NATIVE_LIB_DIR pour
+        //    adrenotools et LARECOMP_GAME_DIR pour les données du jeu.
+        setEnv("LARECOMP_NATIVE_LIB_DIR", getApplicationInfo().nativeLibraryDir);
+        setEnv("LARECOMP_APP", getPackageName());
+        setEnv("LARECOMP_NO_LAUNCHER", "1");
+        setEnv("LARECOMP_GAME_DIR", "/storage/emulated/0/MASU/EXTRACTED/01005FF002E2A000");
+
+        // 2) Copier les assets "res" vers <filesDir>/res AVANT super.onCreate.
+        try {
+            copyAssetsResToFiles();
+        } catch (IOException e) {
+            Log.e(TAG, "copy assets/res failed", e);
+        }
+
+        super.onCreate(savedInstanceState);
+
+        // La fenêtre reste contrôlable même si le runtime met le système en veille.
+        // setShowWhenLocked / setTurnScreenOn sont des méthodes d'Activity (API 27+).
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        }
+    }
+
+    // ------------------------------------------------------------- Environnement
+
+    private static void setEnv(String name, String value) {
+        Os.setenv(name, value, true);
+    }
+
+    // ------------------------------------------------------------- Copie des assets
+
+    /**
+     * Copie tout l'asset "res" vers <filesDir>/res : chaque fichier de l'asset
+     * "res" (ex. res/DejaVuSans.ttf) est copié à <filesDir>/res/<relativePath>.
+     * Les fichiers sont d'abord extraits dans un répertoire temporaire, puis
+     * copiés récursivement (recursiveCopy) dans <filesDir>/res.
+     */
+    private void copyAssetsResToFiles() throws IOException {
+        AssetManager am = getAssets();
+        String[] names = am.list("res");
+        if (names == null || names.length == 0) return;
+        File stage = new File(getFilesDir(), ".asset_stage");
+        stage.mkdirs();
+        for (String name : names) {
+            if (name.endsWith("/")) continue;
+            File src = new File(stage, name);
+            src.getParentFile().mkdirs();
+            copyAsset(am, "res/" + name, src);
+        }
+        recursiveCopy(stage, new File(getFilesDir(), "res"));
+        deleteRecursively(stage);
+    }
+
+    private static void deleteRecursively(File dir) {
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File child : children) {
+            if (child.isDirectory()) deleteRecursively(child);
+            else child.delete();
+        }
+        dir.delete();
+    }
+
+    // Copie récursive d'un répertoire de fichiers vers un répertoire de destination.
+    private static void recursiveCopy(File srcDir, File destDir) throws IOException {
+        if (srcDir == null || !srcDir.exists()) return;
+        if (srcDir.isFile()) {
+            destDir.getParentFile().mkdirs();
+            copyFile(srcDir, destDir);
+            return;
+        }
+        if (!destDir.exists() && !destDir.mkdirs()) {
+            throw new IOException("cannot create directory " + destDir);
+        }
+        File[] children = srcDir.listFiles();
+        if (children == null) return;
+        for (File child : children) {
+            File target = new File(destDir, child.getName());
+            if (child.isDirectory()) {
+                recursiveCopy(child, target);
+            } else {
+                copyFile(child, target);
+            }
+        }
+    }
+
+    private static void copyFile(File src, File dst) throws IOException {
+        try (InputStream in = new FileInputStream(src);
+             OutputStream out = new FileOutputStream(dst)) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+    }
+
+    private static void copyAsset(AssetManager am, String assetPath, File dst) throws IOException {
+        try (InputStream in = am.open(assetPath);
+             OutputStream out = new FileOutputStream(dst)) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+    }
+
+    // ------------------------------------------------------------- Stubs JNI
+    // Le natif (runtime/platform/android.c, runtime/ui/mods_tab.mm, runtime/ui/coop_menu.mm)
+    // résout ces méthodes sur la classe de l'activité (GetStaticMethodID pour les
+    // statiques, GetMethodID pour les instances).
+
+    // Statiques (runtime/platform/android.c).
+    public static void vibrateDevice(int amplitude, int ms) {
+    }
+
+    public static void gameRunning(boolean on) {
+    }
+
+    public static void setMulticastLock(boolean on) {
+    }
+
+    public static void setWifiLock(boolean on) {
+    }
+
+    public static float maxRefreshRate() {
+        return 60f;
+    }
+
+    public static boolean driverErrorDialog(String msg) {
+        return false;
+    }
+
+    // openLog : (Z)I -> l'activité renvoie le ParcelFileDescriptor (fd) ; closeLog : ()V.
+    public static int openLog(boolean on) {
+        return 0;
+    }
+
+    public static void closeLog() {
+    }
+
+    // Statiques (runtime/ui/mods_tab.mm).
+    public static void importBnp(String path) {
+    }
+
+    public static void importModInPlace(String path) {
+    }
+
+    public static void importMod(String path) {
+    }
+
+    public static void importCheat(String path) {
+    }
+
+    // Instances (runtime/ui/coop_menu.mm : GetMethodID sur l'activité).
+    public void showCoopVoiceTest() {
+    }
+
+    public int coopVoiceCommand(int a, int b, int c) {
+        return 0;
+    }
+}

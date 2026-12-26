@@ -2,27 +2,35 @@
 
 ## Statut du dépôt
 
-Ce dépôt **n'a pas de licence** : aucun fichier `LICENSE` n'est présent. Le choix de
-licence est suspendu à une décision explicite de l'utilisateur. En l'absence de licence,
-le code de ce dépôt ne peut pas être réutilisé, modifié ni redistribué sans accord.
+Ce dépôt est sous licence MIT pour son propre code : voir [`LICENSE`](LICENSE).
+Le texte de licence exact est celui du dépôt source LAS Recomp ; il ne couvre
+pas les composants tiers listés ci-dessous, qui conservent leurs propres licences.
 
 ## Code tiers copié dans le dépôt
 
-**Aucun.** À ce jour, le dépôt ne contient aucun code source tiers copié, aucun
-sous-module et aucune dépendance vendorisée. `third_party/` ne contient qu'un README
-d'emplacement réservé.
+| Composant | Localisation | Licence |
+|---|---|---|
+| Code du runtime (`runtime/`) | `runtime/` | MIT — voir [`LICENSE`](LICENSE) |
+| libadrenotools | `third_party/libadrenotools/` | BSD 2-Clause — `third_party/libadrenotools/LICENSE` |
+| imgui | `third_party/imgui/` | MIT — `third_party/imgui/LICENSE.txt` |
+| SMAA | `third_party/smaa/` | MIT — `third_party/smaa/LICENSE.txt` |
+| LZMA SDK (sources de `third_party/lzma/`) | `third_party/lzma/` | public domain |
+| SDL3 | `android/deps/out/lib/libSDL3.so` ; sources dans `android/deps/src/SDL3-3.4.16.tar.gz` | MIT |
+| shaderc | `android/deps/out/lib/libshaderc_shared.so` ; sources dans `android/deps/src/shaderc-2026.3.tar.gz` | MIT |
+| volk | `android/deps/out/volk/` | MIT — `android/deps/out/volk/LICENSE.md` |
+| DejaVu Sans | `android/deps/out/fonts/` | DejaVu License — `android/deps/out/fonts/DejaVu-LICENSE.txt` |
+| Vulkan-Headers | `android/deps/out/include/vulkan/` | MIT |
+| Vulkan Memory Allocator | `android/deps/out/include/vma/` | MIT |
+| opus | `android/deps/out/lib/libopus.a` | MIT |
 
-Toute intégration future devra :
-
-1. vérifier la licence du composant ;
-2. conserver ses mentions de copyright et son texte de licence ;
-3. être documentée dans ce fichier ;
-4. être compatible avec la licence du dépôt (non choisie à ce jour).
+Tous ces composants conservent leurs mentions de copyright et leur texte de
+licence dans les fichiers indiqués (les archives tierces de `android/deps/src/`
+contiennent leur licence à l'intérieur).
 
 ## Outils de build et d'exécution (non redistribués)
 
-Ces composants sont utilisés pour construire ou exécuter le projet, mais ne sont pas
-copiés dans le dépôt :
+Ces composants sont utilisés pour construire ou exécuter le projet, mais ne sont
+pas copiés dans le dépôt :
 
 | Composant | Usage | Licence usuelle |
 |---|---|---|
@@ -35,16 +43,22 @@ copiés dans le dépôt :
 | En-têtes et loader Vulkan | API graphique | Apache-2.0 |
 | Python (bibliothèque standard) | `rlinspect`, tests | PSF-2.0 |
 
-Les textes de licence exacts sont fournis par les paquets installés sur la machine de
-build ; ils ne sont pas reproduits ici.
+## Contrôle anti-jeu
+
+Le dépôt ne doit contenir aucune donnée de jeu : ni conteneurs NSO/NCA/XCI/NSP,
+ni RomFS/ExeFS, ni `.ipk`, ni `.bik`, ni clés, ni polices de jeu (Karla/Baloo),
+ni artwork BOTW, ni dump extrait, ni liste `hot_functions_*.txt`, ni fichier C
+généré (`gen_*.c`) ni `.so` de code jeu. Le contrôle est automatique :
+[`scripts/rlcheck.py`](scripts/rlcheck.py) vérifie le dépôt et, si un APK est
+présent, le contenu de l'APK.
 
 ## Données du jeu
 
-Aucune donnée de *Rayman Legends: Definitive Edition* n'est présente dans le dépôt :
-ni NSO/NRO/NCA/NSP/XCI, ni RomFS/ExeFS, ni `.ipk`, `.bik`, textures, sons, shaders
-SPIR-V, clés ou firmware. `tools/rlinspect` n'écrit que des métadonnées, et les rapports
-produits doivent rester locaux.
+Aucune donnée de *Rayman Legends: Definitive Edition* n'est présente dans le
+dépôt : ni NSO/NRO/NCA/NSP/XCI, ni RomFS/ExeFS, ni `.ipk`, `.bik`, textures, sons,
+shaders SPIR-V, clés ou firmware. `tools/rlinspect` n'écrit que des métadonnées,
+et les rapports produits doivent rester locaux.
 
-*Rayman Legends* et ses contenus sont la propriété d'Ubisoft et de leurs détenteurs
-respectifs. Nintendo Switch est une marque de Nintendo. Ce projet est indépendant et
-n'est affilié ni à Ubisoft ni à Nintendo.
+*Rayman Legends* et ses contenus sont la propriété d'Ubisoft et de leurs
+détenteurs respectifs. Nintendo Switch est une marque de Nintendo. Ce projet
+est indépendant et n'est affilié ni à Ubisoft ni à Nintendo.

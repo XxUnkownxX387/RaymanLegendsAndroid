@@ -19,6 +19,31 @@ val hasReleaseSigning = releaseKeystore?.isFile == true &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
 
+// Bibliothèques précompilées de SDL / adrenotools (android/deps/out).
+val deps = file("android/deps/out")
+
+// Le SMAA shader (third_party/smaa/SMAA.hlsl) devient smaa_hlsl.inc, généré pour
+// la compilation du runtime (runtime/nvm/smaa_data.c, shaders.c).
+val smaaGenDir = layout.buildDirectory.dir("generated/smaa")
+
+val generateSmaaInc by tasks.registering {
+    val smaa = rootProject.file("third_party/smaa/SMAA.hlsl")
+    val out = smaaGenDir.get().asFile.resolve("inc/smaa_hlsl.inc")
+    inputs.file(smaa)
+    outputs.file(out)
+    doLast {
+        // CR dropped, non-ASCII bytes as '?', backslashes and quotes escaped, every line a "...\n" literal
+        val bytes = smaa.readBytes().filter { it != '\r'.code.toByte() }.map { if (it < 0) '?'.code.toByte() else it }
+        val lines = String(bytes.toByteArray(), Charsets.US_ASCII).split('\n').let { if (it.last().isEmpty()) it.dropLast(1) else it }
+        val inc = lines.joinToString("") { "\"" + it.replace("\\", "\\\\").replace("\"", "\\\"") + "\\n\"\n" }
+        out.parentFile.mkdirs()
+        out.writeText(inc)
+    }
+}
+tasks.matching { it.name.startsWith("configureCMake") || it.name.startsWith("buildCMake") }.configureEach {
+    dependsOn(generateSmaaInc)
+}
+
 android {
     namespace = "com.raylegends.beta"
     compileSdk = 36
@@ -40,8 +65,19 @@ android {
         externalNativeBuild {
             cmake {
                 cppFlags += listOf("-std=c++20", "-Wall", "-Wextra")
-                arguments += listOf("-DANDROID_STL=c++_shared")
+                arguments += listOf("-DANDROID_STL=c++_shared",
+                        "-DRLG1_GEN_DIR=${smaaGenDir.get().asFile.resolve("inc").absolutePath}")
             }
+        }
+    }
+
+    sourceSets {
+        getByName("main") {
+            // Les sources Java de SDL (org.libsdl.app.*) vivent dans android/deps/out/java.
+            java.srcDirs("src/main/java", "android/deps/out/java")
+            // Les bibliothèques précompilées de deps (libSDL3.so, libshaderc_shared.so, ...).
+            jniLibs.srcDirs(deps.resolve("lib"))
+            assets.srcDirs("src/main/assets")
         }
     }
 
@@ -66,6 +102,9 @@ android {
     buildTypes {
         debug {
             isMinifyEnabled = false
+            // Si le debug porte le suffixe ".debug" : la release garde
+            // l'applicationId "com.raylegends.beta".
+            applicationIdSuffix = ".debug"
         }
         release {
             isMinifyEnabled = false
@@ -87,7 +126,9 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = false
+            // adrenotools charge ses hooks depuis nativeLibraryDir : packaging "legacy" (APK, pas split).
+            useLegacyPackaging = true
+            pickFirsts += listOf("**/libSDL3.so", "**/libshaderc_shared.so")
         }
     }
 }

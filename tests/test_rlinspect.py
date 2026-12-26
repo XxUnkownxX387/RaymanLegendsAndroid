@@ -11,6 +11,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "tools"))
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 from rlinspect import cli  # noqa: E402
 from rlinspect.npdm import NpdmError, parse_npdm  # noqa: E402
@@ -204,6 +205,22 @@ class CliTests(unittest.TestCase):
     def test_missing_source_is_reported(self) -> None:
         report = cli.build_report(None, None)
         self.assertTrue(any("Aucune source" in item for item in report["warnings"]))
+
+
+class AntiGameControlTests(unittest.TestCase):
+    """Le contrôle anti-jeu (`scripts/rlcheck.py`) doit être vert sans APK
+    (la vérification se limite à la config Gradle)."""
+
+    def test_rlcheck_repo_is_clean(self) -> None:
+        import rlcheck
+
+        self.assertEqual(rlcheck.check_repo(), [])
+
+    def test_rlcheck_config_without_apk(self) -> None:
+        import rlcheck
+
+        self.assertEqual(rlcheck.check_gradle_config(), [])
+        self.assertEqual(rlcheck.find_apks(), [])
 
 
 if __name__ == "__main__":

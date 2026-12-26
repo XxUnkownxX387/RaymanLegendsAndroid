@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Fond de l'icône adaptative : clairière nocturne générée (dégradés uniquement).
+  Le médaillon fourni reste la seule illustration : il est posé par-dessus ce fond.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Base émeraude, plus claire derrière le médaillon. -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="50"
+                android:gradientRadius="82"
+                android:startColor="#1E856C"
+                android:centerColor="#0A3B32"
+                android:endColor="#03110F" />
+        </aapt:attr>
+    </path>
+
+    <!-- Halo doré diffus qui souligne le médaillon. -->
+    <path android:pathData="M54,52m-42,0a42,42 0,1 0,84 0a42,42 0,1 0,-84 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="52"
+                android:gradientRadius="44"
+                android:startColor="#3DFFD36B"
+                android:centerColor="#16FFD36B"
+                android:endColor="#00FFD36B" />
+        </aapt:attr>
+    </path>
+
+    <!-- Reflet supérieur très léger. -->
+    <path android:pathData="M0,0h108v58h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="0"
+                android:endX="54"
+                android:endY="58"
+                android:startColor="#1AFFFFFF"
+                android:centerColor="#08FFFFFF"
+                android:endColor="#00FFFFFF" />
+        </aapt:attr>
+    </path>
+
+    <!-- Anneau fin turquoise. -->
+    <path
+        android:pathData="M54,54m-49,0a49,49 0,1 0,98 0a49,49 0,1 0,-98 0"
+        android:fillColor="#00000000"
+        android:strokeColor="#2EA7F3D0"
+        android:strokeWidth="0.9" />
+</vector>

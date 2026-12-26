@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Surcharge de la variante debug uniquement : distingue les deux icônes. -->
+    <string name="app_name">RaymanLegendsAndroid Debug</string>
+</resources>

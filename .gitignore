@@ -17,6 +17,11 @@ out/
 cmake-build-*/
 compile_commands.json
 
+# Dépendances Android tierces (sources, work, out) : générées par android/deps/build_deps.sh
+android/deps/src/
+android/deps/work/
+android/deps/out/
+
 # Artefacts
 *.apk
 *.aab

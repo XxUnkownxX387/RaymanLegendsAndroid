@@ -1,29 +1,65 @@
 package com.raylegends.beta
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import com.raylegends.beta.ui.ArtworkBackdropView
+import com.raylegends.beta.ui.Palette
+import com.raylegends.beta.ui.Screen
+import com.raylegends.beta.ui.Screens
+import com.raylegends.beta.ui.Ui
 
 /**
- * Mission 1 — coquille Android minimale.
+ * Menu d'accueil de RaymanLegendsAndroid.
  *
- * Elle ne contient aucune logique de jeu : elle crée une surface et la transmet au runtime
- * natif, qui initialise Vulkan et affiche une couleur unie (preuve de bout en bout).
+ * L'activité ne contient toujours aucune logique de jeu. Elle héberge :
+ * - les écrans d'accueil, d'information et de paramètres (vues Android natives) ;
+ * - un diagnostic Vulkan explicite qui réutilise le pont JNI existant
+ *   (`nativeStart` / `nativeStop`) sans changer `librl_runtime.so`.
  */
 class MainActivity : Activity(), SurfaceHolder.Callback {
 
-    private lateinit var surfaceView: SurfaceView
+    private lateinit var ui: Ui
+    private lateinit var store: SettingsStore
+    private lateinit var background: ArtworkBackdropView
+    private lateinit var content: FrameLayout
+
+    private var currentView: View? = null
+    private var currentScreen: Screen = Screen.HOME
+    private val history = ArrayDeque<Screen>()
+
+    private var nativeRunning = false
+    private var backCallback: Any? = null
+
+    private var versionName = "0.1.0-m1"
+    private var versionCode = 1L
+
+    private val versionLine: String
+        get() = "v$versionName · code $versionCode"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
@@ -31,13 +67,283 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
+        window.setBackgroundDrawable(ColorDrawable(Palette.BackgroundBottom))
 
-        surfaceView = SurfaceView(this)
-        surfaceView.holder.addCallback(this)
-        setContentView(surfaceView)
+        ui = Ui(this)
+        store = SettingsStore(this)
+        loadVersion()
+
+        val root = FrameLayout(this)
+        background = ArtworkBackdropView(this)
+        root.addView(
+            background,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        content = FrameLayout(this)
+        root.addView(
+            content,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        root.setOnApplyWindowInsetsListener { view, insets ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+                )
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            }
+            insets
+        }
+        setContentView(root)
         hideSystemBars()
+        applySettings()
+        installBackHandler()
+        show(Screen.HOME, recordHistory = false, animate = false)
     }
 
+    // ------------------------------------------------------------- Navigation
+
+    private fun show(
+        target: Screen,
+        recordHistory: Boolean = true,
+        animate: Boolean? = null,
+        force: Boolean = false,
+    ) {
+        if (!force && currentView != null && target == currentScreen) return
+        if (recordHistory) history.addLast(currentScreen)
+        val shouldAnimate = animate ?: store.animations
+
+        val previous = currentView
+        currentScreen = target
+        background.visibility = if (target == Screen.DIAGNOSTIC) View.GONE else View.VISIBLE
+        background.dimAmount = when (target) {
+            Screen.SETTINGS -> 0.46f
+            Screen.PLAY_INFO -> 0.24f
+            Screen.HOME -> 0f
+            Screen.DIAGNOSTIC -> 0f
+        }
+        if (target != Screen.DIAGNOSTIC) stopNative()
+
+        val next = when (target) {
+            Screen.HOME -> Screens.home(
+                this, ui, versionLine, store.animations,
+                ::openGame, ::openSettings, ::openDiagnostic, ::quit,
+            )
+            Screen.PLAY_INFO -> Screens.playInfo(this, ui, versionLine, ::goBack, ::openSettings, ::openGame)
+            Screen.SETTINGS -> Screens.settings(
+                this, ui, store, versionLine, ::goBack, ::openDiagnostic, ::applySettings,
+                ::openPlayInfo,
+            )
+            Screen.DIAGNOSTIC -> buildDiagnostic()
+        }
+        currentView = next
+        content.addView(
+            next,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+
+        if (shouldAnimate && previous != null) {
+            next.alpha = 0f
+            next.translationY = ui.dp(12f).toFloat()
+            next.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(260L)
+                .setInterpolator(DecelerateInterpolator(1.6f))
+                .start()
+            previous.animate()
+                .alpha(0f)
+                .translationY(-ui.dp(10f).toFloat())
+                .scaleX(0.985f)
+                .scaleY(0.985f)
+                .setDuration(190L)
+                .setInterpolator(DecelerateInterpolator(1.6f))
+                .withEndAction { content.removeView(previous) }
+                .start()
+        } else {
+            previous?.let { content.removeView(it) }
+            next.alpha = 1f
+            next.translationY = 0f
+            next.scaleX = 1f
+            next.scaleY = 1f
+        }
+    }
+
+    private fun openPlayInfo() = show(Screen.PLAY_INFO)
+
+    private fun openGame() {
+        if (!canManageAllFilesAccess()) {
+            showAllFilesAccessDialog()
+            return
+        }
+        startActivity(Intent(this, GameActivity::class.java))
+    }
+
+    private fun canManageAllFilesAccess(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return true
+        return checkSelfPermission(Manifest.permission.MANAGE_EXTERNAL_STORAGE) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun showAllFilesAccessDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Accès « Tous les fichiers »")
+            .setMessage(
+                "Le runtime SDL du jeu nécessite l'accès « Tous les fichiers » " +
+                    "pour démarrer. Ouvrir les paramètres ?",
+            )
+            .setPositiveButton("Ouvrir les paramètres") { _, _ ->
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:" + packageName),
+                    )
+                )
+            }
+            .setNegativeButton("Annuler") { dialog, _ -> dialog.dismiss() }
+            .show()
+    }
+
+    private fun openSettings() = show(Screen.SETTINGS)
+
+    private fun openDiagnostic() = show(Screen.DIAGNOSTIC)
+
+    private fun goBack() {
+        val target = history.removeLastOrNull() ?: Screen.HOME
+        show(target, recordHistory = false)
+    }
+
+    private fun handleBack() {
+        if (currentScreen == Screen.DIAGNOSTIC || history.isNotEmpty()) {
+            goBack()
+        } else {
+            finish()
+        }
+    }
+
+    private fun quit() {
+        stopNative()
+        finishAndRemoveTask()
+    }
+
+    /**
+     * Compatibilité API 26–32 uniquement. À partir d'Android 13 (API 33), et donc sur
+     * Android 16, c'est le [OnBackInvokedCallback] enregistré dans [installBackHandler]
+     * qui reçoit les gestes de retour : cet override n'est alors jamais appelé.
+     */
+    @SuppressLint("GestureBackNavigation")
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onBackPressed() {
+        handleBack()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val previousWidth = ui.widthPx
+        val previousHeight = ui.heightPx
+        ui = Ui(this)
+        if (ui.widthPx == previousWidth && ui.heightPx == previousHeight) return
+        applySettings()
+        show(currentScreen, recordHistory = false, animate = false, force = true)
+    }
+
+    private fun installBackHandler() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val callback = OnBackInvokedCallback { handleBack() }
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                callback,
+            )
+            backCallback = callback
+        }
+    }
+
+    // ---------------------------------------------------------- Diagnostic natif
+
+    private fun buildDiagnostic(): View {
+        val frame = FrameLayout(this)
+        frame.setBackgroundColor(Color.BLACK)
+
+        val surface = SurfaceView(this)
+        surface.holder.addCallback(this)
+        frame.addView(
+            surface,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        frame.addView(
+            Screens.diagnosticOverlay(this, ui, ::goBack),
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        return frame
+    }
+
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        if (currentScreen == Screen.DIAGNOSTIC) startNative(holder.surface)
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        // La recréation de swapchain est gérée côté natif (VK_ERROR_OUT_OF_DATE_KHR).
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        stopNative()
+    }
+
+    private fun startNative(surface: Surface) {
+        if (nativeRunning) return
+        nativeRunning = true
+        nativeStart(surface)
+    }
+
+    private fun stopNative() {
+        if (!nativeRunning) return
+        nativeRunning = false
+        nativeStop()
+    }
+
+    // ------------------------------------------------------------- Réglages
+
+    private fun applySettings() {
+        if (store.keepScreenOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        background.animationsEnabled = store.animations
+    }
+
+    // -------------------------------------------------------------- Divers
+
+    private fun loadVersion() {
+        try {
+            val info = packageManager.getPackageInfo(packageName, 0)
+            versionName = info.versionName ?: versionName
+            versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+        } catch (_: Exception) {
+            // Conserve les valeurs de repli définies au-dessus.
+        }
+    }
+
+    @Suppress("DEPRECATION")
     private fun hideSystemBars() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.setDecorFitsSystemWindows(false)
@@ -49,21 +355,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        nativeStart(holder.surface)
-    }
-
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        // La recréation de swapchain est gérée côté natif (VK_ERROR_OUT_OF_DATE_KHR).
-    }
-
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
-        // Doit être terminé avant que le système ne détruise la surface.
-        nativeStop()
-    }
-
     override fun onDestroy() {
-        nativeStop()
+        stopNative()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            (backCallback as? OnBackInvokedCallback)?.let {
+                onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it)
+            }
+        }
+        backCallback = null
         super.onDestroy()
     }
 

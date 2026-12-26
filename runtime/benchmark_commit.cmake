@@ -1,0 +1,28 @@
+# Writes OUT with BENCHMARK_COMMIT: this checkout's commit, -dirty with changes in the sources (new files too), "unknown"
+# where git can't say. Run on every build; the file changes only when the value does.
+execute_process(COMMAND git rev-parse --short=12 HEAD WORKING_DIRECTORY ${R} OUTPUT_VARIABLE c RESULT_VARIABLE r1
+                OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+execute_process(COMMAND git status --porcelain -- runtime android tools third_party WORKING_DIRECTORY ${R} OUTPUT_VARIABLE d
+                RESULT_VARIABLE r2 OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT "${r1}" STREQUAL "0" OR NOT "${r2}" STREQUAL "0" OR NOT c)
+    set(c unknown)
+elseif(d)
+    set(c ${c}-dirty)
+endif()
+set(mw_parts "")
+foreach(f runtime/nvn/maxwell/translate.c runtime/nvn/maxwell/shader.h runtime/nvn/vulkan/shader_meta_cache.h runtime/nvn/vulkan/shader_cache.h runtime/nvn/vulkan/shaders.c)
+    if(EXISTS "${R}/${f}")
+        file(SHA256 "${R}/${f}" fh)
+        string(APPEND mw_parts "${f}:${fh}\n")
+    endif()
+endforeach()
+string(SHA256 mw_hash "${mw_parts}")
+string(SUBSTRING "${mw_hash}" 0 16 mw_id)
+set(text "#define BENCHMARK_COMMIT \"${c}\"\n#define MW_TRANSLATOR_ID \"${mw_id}\"\n")
+set(old "")
+if(EXISTS ${OUT})
+    file(READ ${OUT} old)
+endif()
+if(NOT old STREQUAL text)
+    file(WRITE ${OUT} "${text}")
+endif()

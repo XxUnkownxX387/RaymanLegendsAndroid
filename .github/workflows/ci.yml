@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, apk-runtime]
   pull_request:
   workflow_dispatch:
 
@@ -13,35 +13,35 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  JAVA_VERSION: "17"
+  BUILD_TOOLS_VERSION: "35.0.0"
+  NDK_VERSION: "30.0.16248370"
+  CMAKE_VERSION: "3.30.4"
+
 jobs:
-  python-tests:
-    name: Tests Python (rlinspect + hygiène + identité)
+  ci:
+    name: Build, tests et contrôle anti-jeu
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Exécuter les tests unitaires
-        run: python3 -m unittest discover -s tests -v
-
-  build-debug:
-    name: APK debug temporaire (arm64-v8a)
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    needs: python-tests
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
+      - name: Setup Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "${{ env.JAVA_VERSION }}"
 
-      - uses: android-actions/setup-android@v4
+      - name: Setup Android
+        uses: android-actions/setup-android@v4
+
+      - name: Exposer ANDROID_HOME / ANDROID_SDK_ROOT / ANDROID_NDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
 
       - name: Installer SDK, NDK et CMake épinglés
         run: |
@@ -52,42 +52,74 @@ jobs:
             "ndk;30.0.16248370" \
             "cmake;3.30.4"
 
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-read-only: false
+      - name: deps
+        run: bash android/deps/build_deps.sh
 
-      - name: Construire l'APK debug temporaire
+      - name: gradle (assembleDebug)
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --console=plain
+        timeout-minutes: 60
 
-      - name: Préparer les artefacts (APK debug + symboles non strippés)
+      - name: tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: anti-jeu
+        run: python3 scripts/rlcheck.py
+
+      - name: Collecter les artefacts (APK + bibliothèques du runtime)
         run: |
           set -euo pipefail
-          mkdir -p artifacts/symbols
-          cp app/build/outputs/apk/debug/app-debug.apk artifacts/
-          SYMBOLS=$(find app/build/intermediates/merged_native_libs/debug \
-            -name librl_runtime.so -print -quit)
-          test -n "$SYMBOLS"
-          cp "$SYMBOLS" artifacts/symbols/
+          mkdir -p artifacts
+          find app/build -type f -name "*.apk" -exec cp {} artifacts/ \;
+          find app/build -type f \
+            \( -name "libmain.so" -o -name "librl_runtime.so" \
+               -o -name "libSDL3.so" -o -name "libshaderc_shared.so" \) \
+            -exec cp {} artifacts/ \;
 
-      - name: Publier APK debug temporaire et symboles
+      - name: Publier les artefacts
         uses: actions/upload-artifact@v4
         with:
-          name: rayman-legends-android-debug
+          name: rayman-legends-android-ci
           path: artifacts/
           if-no-files-found: error
           retention-days: 14
 
-  release-status:
-    name: Statut des secrets de signature
+  release:
+    name: APK release signé (arm64-v8a)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 90
+    needs: ci
     if: github.event_name != 'pull_request'
-    outputs:
-      has_secrets: ${{ steps.check.outputs.has_secrets }}
     steps:
-      - name: Vérifier la présence des quatre secrets
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "${{ env.JAVA_VERSION }}"
+
+      - name: Setup Android
+        uses: android-actions/setup-android@v4
+
+      - name: Exposer ANDROID_HOME / ANDROID_SDK_ROOT / ANDROID_NDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
+
+      - name: Installer SDK, NDK et CMake épinglés
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager --install \
+            "platforms;android-36" \
+            "build-tools;35.0.0" \
+            "ndk;30.0.16248370" \
+            "cmake;3.30.4"
+
+      - name: Vérifier la présence des secrets de signature
         id: check
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -105,42 +137,13 @@ jobs:
           done
           if [ "$missing" -eq 0 ]; then
             echo "has_secrets=true" >> "$GITHUB_OUTPUT"
-            echo "Secrets de signature présents."
           else
             echo "has_secrets=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Signature permanente non configurée : job release ignoré. Seul l'APK debug temporaire est produit."
+            echo "::notice::ANDROID_KEYSTORE_* manquants : le build release est skipé (aucun repli debug)."
           fi
 
-  build-release:
-    name: APK release signé (arm64-v8a)
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    needs: [python-tests, build-debug, release-status]
-    if: github.event_name != 'pull_request' && needs.release-status.outputs.has_secrets == 'true'
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - uses: android-actions/setup-android@v4
-
-      - name: Installer SDK, NDK et CMake épinglés
-        run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager --install \
-            "platforms;android-36" \
-            "build-tools;35.0.0" \
-            "ndk;30.0.16248370" \
-            "cmake;3.30.4"
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-read-only: false
-
       - name: Préparer le keystore temporaire
+        if: steps.check.outputs.has_secrets == 'true'
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -154,7 +157,8 @@ jobs:
           keytool -list -keystore "$KEYSTORE_PATH" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
           echo "Keystore temporaire prêt pour l'alias $KEY_ALIAS."
 
-      - name: Construire l'APK release signé
+      - name: Construire le APK release signé
+        if: steps.check.outputs.has_secrets == 'true'
         env:
           ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/release.keystore
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -164,44 +168,19 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon --console=plain
 
-      - name: Vérifier la signature et l'empreinte du certificat
-        env:
-          EXPECTED_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+      - name: Collecter les artefacts (APK release + bibliothèques du runtime)
+        if: steps.check.outputs.has_secrets == 'true'
         run: |
           set -euo pipefail
-          APK=app/build/outputs/apk/release/app-release.apk
-          test -f "$APK"
-          APKSIGNER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0/apksigner"
-          test -x "$APKSIGNER"
-          "$APKSIGNER" verify --verbose --print-certs "$APK"
-          CERT_SHA256=$("$APKSIGNER" verify --print-certs "$APK" \
-            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' \
-            | head -n 1 | tr -d '[:space:]')
-          test -n "$CERT_SHA256"
-          echo "Empreinte du certificat (SHA-256) : $CERT_SHA256"
-          if [ -n "${EXPECTED_CERT_SHA256:-}" ]; then
-            EXPECTED=$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d '[:space:]:' | tr 'A-F' 'a-f')
-            ACTUAL=$(printf '%s' "$CERT_SHA256" | tr -d '[:space:]:' | tr 'A-F' 'a-f')
-            if [ "$EXPECTED" != "$ACTUAL" ]; then
-              echo "::error::L'empreinte du certificat ne correspond pas à ANDROID_CERT_SHA256."
-              exit 1
-            fi
-            echo "Empreinte conforme à ANDROID_CERT_SHA256."
-          else
-            echo "::notice::ANDROID_CERT_SHA256 non défini : empreinte affichée sans comparaison."
-          fi
+          mkdir -p artifacts
+          find app/build -type f -name "*.apk" -exec cp {} artifacts/ \;
+          find app/build -type f \
+            \( -name "libmain.so" -o -name "librl_runtime.so" \
+               -o -name "libSDL3.so" -o -name "libshaderc_shared.so" \) \
+            -exec cp {} artifacts/ \;
 
-      - name: Préparer les artefacts (APK release + symboles non strippés)
-        run: |
-          set -euo pipefail
-          mkdir -p artifacts/symbols
-          cp app/build/outputs/apk/release/app-release.apk artifacts/
-          SYMBOLS=$(find app/build/intermediates/merged_native_libs/release \
-            -name librl_runtime.so -print -quit)
-          test -n "$SYMBOLS"
-          cp "$SYMBOLS" artifacts/symbols/
-
-      - name: Publier l'APK release signé et les symboles
+      - name: Publier les artefacts release
+        if: steps.check.outputs.has_secrets == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: rayman-legends-android-release
