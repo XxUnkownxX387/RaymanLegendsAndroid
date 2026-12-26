@@ -3,7 +3,8 @@ package com.raylegends.beta;
 import android.content.res.AssetManager;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Os;
+import android.system.Os;
+import android.system.ErrnoException;
 import android.util.Log;
 
 import org.libsdl.app.SDLActivity;
@@ -69,7 +70,11 @@ public class GameActivity extends SDLActivity {
     // ------------------------------------------------------------- Environnement
 
     private static void setEnv(String name, String value) {
-        Os.setenv(name, value, true);
+        try {
+            Os.setenv(name, value, true);
+        } catch (ErrnoException ignored) {
+            // (setenv Android échoue rarement sur ces clés)
+        }
     }
 
     // ------------------------------------------------------------- Copie des assets

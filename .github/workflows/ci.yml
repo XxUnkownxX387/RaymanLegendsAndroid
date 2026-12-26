@@ -61,6 +61,12 @@ jobs:
           ./gradlew assembleDebug --no-daemon --console=plain
         timeout-minutes: 60
 
+      - name: Vérifier les bibliothèques dans l'APK
+        run: |
+          set -euo pipefail
+          apk=$(find app/build -type f -name "*.apk" | head -1)
+          python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); names=z.namelist(); miss=[x for x in ("libmain.so","libSDL3.so") if not any(n.endswith("/"+x) or n==x for n in names)]; sys.exit("APK sans: "+", ".join(miss)) if miss else print("APK contient libmain.so et libSDL3.so")' "$apk"
+
       - name: tests
         run: python3 -m unittest discover -s tests -v
 
@@ -167,6 +173,13 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon --console=plain
+
+      - name: Vérifier les bibliothèques dans l'APK
+        if: steps.check.outputs.has_secrets == 'true'
+        run: |
+          set -euo pipefail
+          apk=$(find app/build -type f -name "*.apk" | head -1)
+          python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); names=z.namelist(); miss=[x for x in ("libmain.so","libSDL3.so") if not any(n.endswith("/"+x) or n==x for n in names)]; sys.exit("APK sans: "+", ".join(miss)) if miss else print("APK contient libmain.so et libSDL3.so")' "$apk"
 
       - name: Collecter les artefacts (APK release + bibliothèques du runtime)
         if: steps.check.outputs.has_secrets == 'true'

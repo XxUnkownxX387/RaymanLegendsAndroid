@@ -75,8 +75,8 @@ android {
 
     sourceSets {
         getByName("main") {
-            // Les sources Java de SDL (org.libsdl.app.*) vivent dans android/deps/out/java.
-            java.srcDirs("src/main/java", "android/deps/out/java")
+            // Les sources Java de SDL (org.libsdl.app.*) vivent dans android/deps/out/java (racine du dépôt).
+            java.srcDirs("src/main/java", rootProject.file("android/deps/out/java"))
             // Les bibliothèques précompilées de deps (libSDL3.so, libshaderc_shared.so, ...).
             jniLibs.srcDirs(deps.resolve("lib"))
             assets.srcDirs("src/main/assets")
