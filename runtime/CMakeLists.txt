@@ -1,8 +1,10 @@
 # Two shared libraries (SHARED, the CMake keyword): the runtime's base sources are common to both
 # (rl_runtime, librl_runtime.so, loaded by MainActivity: System.loadLibrary("rl_runtime"); main, libmain.so,
-# the SDL entry SDLActivity runs: main() becomes SDL_main under __ANDROID__). rl_runtime adds the JNI bridge
-# (runtime/jni/android_bridge.cpp, Java_com_raylegends_beta_MainActivity_nativeStart/nativeStop); main adds
-# main.c, the Android platform (runtime/platform/android.c, android_voice_opus.c, android/common/guest_window.c).
+# the SDL entry SDLActivity runs: main() becomes SDL_main under __ANDROID__). rl_runtime keeps only the
+# diagnostic sources of origin/main (the JNI bridge, runtime/jni/android_bridge.cpp, Java_com_raylegends_beta_MainActivity_nativeStart/nativeStop,
+# and the HelloVulkan probe, runtime/vulkan/hello_vulkan.cpp); the engine (SDL, imgui, hle, ui) lives in main only.
+# main adds the base sources, main.c and the Android platform
+# (runtime/platform/android.c, android_voice_opus.c, android/common/guest_window.c).
 # The sources left out (runtime/ui/launcher.mm, runtime/hle/movie.c, runtime/nvn/vulkan/s2nsr.c, s2nfg.c,
 # npu_client.c, the lsfg/ .c) are replaced by stubs: runtime/ui/launcher_stub.mm, runtime/nvn/vulkan/stubs_npu.c
 # and runtime/nvn/vulkan/nolsfg/lsfg_stub.c; the s2nfg/s2nsr symbols they used to declare are in nlsfg_stub.h
@@ -69,7 +71,7 @@ set(RT_AS
 set(RT_BASE ${RT_C} ${RT_HLE_C} ${RT_SVC_C} ${RT_NVN_C} ${RT_MAXWELL_C} ${RT_VULK_C} ${RT_UI_MM} ${RT_CPP} ${RT_AS})
 
 set(RL_EXTRA
-    ${R}/runtime/jni/android_bridge.cpp
+    ${R}/runtime/jni/android_bridge.cpp ${R}/runtime/vulkan/hello_vulkan.cpp
 )
 set(MAIN_EXTRA
     ${R}/runtime/main.c ${R}/runtime/platform/android.c ${R}/runtime/platform/android_voice_opus.c ${R}/android/common/guest_window.c
@@ -100,29 +102,32 @@ set_source_files_properties(${R}/runtime/gamebuild.c PROPERTIES COMPILE_DEFINITI
 add_custom_target(benchmark_commit BYPRODUCTS ${CMAKE_BINARY_DIR}/benchmark/benchmark_commit.h
     COMMAND ${CMAKE_COMMAND} -DR=${R} -DOUT=${CMAKE_BINARY_DIR}/benchmark/benchmark_commit.h -P ${CMAKE_CURRENT_LIST_DIR}/benchmark_commit.cmake VERBATIM)
 
-# rl_runtime: the base sources + the JNI bridge of MainActivity.
-add_library(rl_runtime SHARED ${RT_BASE} ${RL_EXTRA} ${VOLTK_SRC} ${LZMA_SRC} ${IMGUI_SRC})
+# rl_runtime: only the diagnostic sources of origin/main (the JNI bridge of MainActivity,
+# the HelloVulkan probe) + volk.c (the Vulkan function loader); the engine (SDL, imgui, hle, ui)
+# lives in main only.
+add_library(rl_runtime SHARED ${RL_EXTRA} ${VOLTK_SRC})
 # main: the base sources + main.c (the SDL entry) and the Android platform (GameActivity JNI, the voice JNI).
 add_library(main SHARED ${RT_BASE} ${MAIN_EXTRA} ${VOLTK_SRC} ${LZMA_SRC} ${IMGUI_SRC})
 
-# include dirs and compile definitions, for both (the base sources are in both)
+# include dirs and compile definitions; VK_NO_PROTOTYPES is off for rl_runtime (hello_vulkan.cpp
+# needs the Vulkan prototypes) and on for main (the engine's sources use volk)
 set(RL_INCLUDE_DIRS ${R}/runtime ${R}/runtime/nvn ${IMGUI} ${IMGUI}/backends ${DEPS}/include
                        ${DEPS}/volk ${RLG1_GEN_DIR} ${R}/third_party/smaa/Textures ${R}/android/common
                        ${R}/runtime/nvn/vulkan ${R}/third_party/libadrenotools/include)
-set(RL_DEFS VK_NO_PROTOTYPES VK_USE_PLATFORM_ANDROID_KHR IMGUI_IMPL_VULKAN_USE_VOLK
+set(RL_DEFS VK_USE_PLATFORM_ANDROID_KHR IMGUI_IMPL_VULKAN_USE_VOLK
                VMA_STATIC_VULKAN_FUNCTIONS=0 VMA_DYNAMIC_VULKAN_FUNCTIONS=1 LARECOMP_NO_FFMPEG)
 set(RL_BENCHMARK_INC ${CMAKE_BINARY_DIR}/benchmark)
 target_include_directories(rl_runtime PRIVATE ${RL_INCLUDE_DIRS} ${RL_BENCHMARK_INC})
 target_include_directories(main PRIVATE ${RL_INCLUDE_DIRS} ${RL_BENCHMARK_INC})
 target_compile_definitions(rl_runtime PRIVATE ${RL_DEFS})
-target_compile_definitions(main PRIVATE ${RL_DEFS})
+target_compile_definitions(main PRIVATE ${RL_DEFS} VK_NO_PROTOTYPES)
 # -O2 -g whatever the Gradle build type (the Android runtime optimization flags): a debug build left the runtime at -O0, about half of the
 # game thread's time
 target_compile_options(rl_runtime PRIVATE -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Wno-format
     $<$<COMPILE_LANGUAGE:CXX>:-std=c++17>)
 target_compile_options(main PRIVATE -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Wno-format
     $<$<COMPILE_LANGUAGE:CXX>:-std=c++17>)
-target_link_libraries(rl_runtime PRIVATE android log dl m adrenotools)
+target_link_libraries(rl_runtime PRIVATE android log dl m)
 target_link_libraries(main PRIVATE SDL3 shaderc_shared adrenotools coop_opus android log dl m)
 # (runtime/hle.h, ipc.h, main.c: tables in named sections found through __start_ / __stop_ symbols)
 target_link_options(main PRIVATE -Wl,-z,nostart-stop-gc)
