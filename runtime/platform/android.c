@@ -29,6 +29,14 @@
 #include <unistd.h>
 #include <unwind.h>
 
+// bionic n'expose posix_spawn* qu'à partir de l'API 28 (minSdk 28) : <spawn.h> n'énumère
+// les déclarations sinon (__BIONIC_AVAILABILITY_GUARD(28)). Le driver clang le définit déjà
+// quand la cible est >= API 28 ; on ne définit que si ce n'est pas le cas.
+#ifndef __ANDROID_MIN_SDK_VERSION__
+#define __ANDROID_MIN_SDK_VERSION__ 28
+#endif
+#include <spawn.h>
+
 #include "../input_bind.h"
 #include "../paths.h"
 #include "../platform.h"
@@ -926,7 +934,6 @@ void plat_crash_handler_install(void) {
 
 // ---- child processes (none of the desktop's helpers exist on Android yet: docs/las/ANDROID-PORT.md, Fases 6-7)
 #include <ftw.h>
-#include <spawn.h>
 #include <sys/wait.h>
 extern char **environ;
 

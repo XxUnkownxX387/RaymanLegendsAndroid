@@ -52,7 +52,9 @@ android {
 
     defaultConfig {
         applicationId = "com.raylegends.beta"
-        minSdk = 26
+        // 28: le runtime natif utilise posix_spawn (runtime/platform/android.c), fourni par bionic
+        // à partir de l'API 28.
+        minSdk = 28
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0-m1"

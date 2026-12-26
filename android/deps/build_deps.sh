@@ -55,7 +55,7 @@ if [ ! -f "$P/lib/libopus.a" ]; then
     "$CMAKE" -S "$W/opus" -B "$W/opus-android" "${ANDROID_CMAKE[@]}" -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
         -DBUILD_SHARED_LIBS=OFF -DOPUS_BUILD_TESTING=OFF -DOPUS_BUILD_PROGRAMS=OFF \
         -DCMAKE_INSTALL_PREFIX="$P" -DCMAKE_INSTALL_LIBDIR=lib
-    "$CMAKE" --build "$W/opus-android" --target install -j"$JOBS"
+    "$CMAKE" --build "$W/opus-android" --target install -j"$JOBS" -- -k 0
 fi
 
 # DejaVu Sans: the system font substitute when the player hasn't imported the Switch's (runtime/hle/pl.c; the one
@@ -86,7 +86,7 @@ if [ ! -f "$P/lib/libSDL3.so" ]; then
     patch -d "$W/sdl" -p1 < "$D/sdl-aaudio-resume.patch"
     "$CMAKE" -S "$W/sdl" -B "$W/sdl/build" "${ANDROID_CMAKE[@]}" -DCMAKE_INSTALL_PREFIX="$P" -DCMAKE_INSTALL_LIBDIR=lib \
         -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
-    "$CMAKE" --build "$W/sdl/build" -j"$JOBS"
+    "$CMAKE" --build "$W/sdl/build" -j"$JOBS" -- -k 0
     "$CMAKE" --install "$W/sdl/build"
     rm -rf "$P/java" && mkdir -p "$P/java/org/libsdl"
     cp -r "$W/sdl/android-project/app/src/main/java/org/libsdl/app" "$P/java/org/libsdl/"
@@ -106,7 +106,7 @@ if [ ! -f "$P/lib/libshaderc_shared.so" ]; then
         -DSHADERC_SKIP_EXAMPLES=ON -DSHADERC_SKIP_COPYRIGHT_CHECK=ON -DSPIRV_SKIP_TESTS=ON -DSPIRV_SKIP_EXECUTABLES=ON \
         -DENABLE_GLSLANG_BINARIES=OFF -DSPIRV_TOOLS_BUILD_STATIC=ON -DBUILD_SHARED_LIBS=OFF \
         -DCMAKE_C_FLAGS=-Wno-unused-command-line-argument -DCMAKE_CXX_FLAGS=-Wno-unused-command-line-argument
-    "$CMAKE" --build "$W/shaderc/build" --target shaderc_shared -j"$JOBS"
+    "$CMAKE" --build "$W/shaderc/build" --target shaderc_shared -j"$JOBS" -- -k 0
     mkdir -p "$P/include/shaderc"
     cp "$W/shaderc/libshaderc/include/shaderc/"*.h "$P/include/shaderc/"
     cp "$W/shaderc/build/libshaderc/libshaderc_shared.so" "$P/lib/"
