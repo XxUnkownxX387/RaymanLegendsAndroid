@@ -11838,14 +11838,6 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
         if (filter == SCALE_FILTER_BICUBIC) filter = SCALE_FILTER_BILINEAR;
         p = present_pipeline_fs(g_vk.sc_format, "present.frag");
     }
-    {
-        static int last = -1;
-        int now = filter * 2 + (iw != b->width);
-        if (now != last)
-            LOG("[present] %ux%u -> %.0fx%.0f: %s\n", iw, ih, ow, oh, filter == SCALE_FILTER_NEAREST ? "nearest"
-                : filter == SCALE_FILTER_BICUBIC ? "bicubic" : iw != b->width ? "fsr1 done, bilinear 1:1" : "bilinear");
-        last = now;
-    }
     if (!p || !vk_rendering_active()) return;
     VkDescriptorSet ds = vk_alloc_set(present_set_layout);
     VkDescriptorImageInfo ii = {vk_default_sampler(filter != SCALE_FILTER_NEAREST), src, VK_IMAGE_LAYOUT_GENERAL};

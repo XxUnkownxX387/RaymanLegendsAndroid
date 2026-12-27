@@ -908,7 +908,8 @@ static bool driver_error_dialog(const char *text) {
 
 // The crash/FATAL section appended to the permanent journal (defined with the backtrace helpers below).
 static void crash_write_section(const char *kind, int sig, int code, uint64_t fa,
-                                uint64_t pc, uint64_t lr, uint64_t sp, uint64_t fp, const char *reason);
+                                uint64_t pc, uint64_t lr, uint64_t sp, uint64_t fp, uint64_t x8,
+                                const char *reason);
 
 void plat_fatal_notice(void) {
     extern void vk_pass_ring_dump(void);
@@ -916,7 +917,7 @@ void plat_fatal_notice(void) {
     fflush(stderr);
     log_file_final(true);
     // (after log_file_final's sleep: the log thread has passed on the last lines into the ring)
-    crash_write_section("FATAL", 0, 0, 0, 0, 0, 0, 0,
+    crash_write_section("FATAL", 0, 0, 0, 0, 0, 0, 0, 0,
                         fatal_message[0] ? fatal_message : "The runtime encountered a fatal error.");
     char message[1400];
     snprintf(message, sizeof message, "RaymanLegendsAndroid stopped because of an error.\n\n%s\n\n"
@@ -1032,7 +1033,7 @@ static int crash_log_open(void) {
 }
 
 static void crash_write_section(const char *kind, int sig, int code, uint64_t fa, uint64_t pc, uint64_t lr,
-                                uint64_t sp, uint64_t fp, const char *reason) {
+                                uint64_t sp, uint64_t fp, uint64_t x8, const char *reason) {
     if (atomic_exchange(&g_crash_written, 1)) return;  // (one section per process)
     int fd = crash_log_open();
     if (fd < 0) return;
@@ -1058,9 +1059,25 @@ static void crash_write_section(const char *kind, int sig, int code, uint64_t fa
         if (!rn || reason[rn - 1] != '\n') fd_put(fd, "\n");
     }
     fd_printf(fd, "thread: %s tid=%ld pid=%d\n", tname[0] ? tname : "?", tid, (int)pid);
-    if (sig || pc || lr || sp || fp)
-        fd_printf(fd, "context: pc=%#llx lr=%#llx sp=%#llx fp=%#llx\n", (unsigned long long)pc,
-                  (unsigned long long)lr, (unsigned long long)sp, (unsigned long long)fp);
+    if (sig || pc || lr || sp || fp || x8)
+        fd_printf(fd, "context: pc=%#llx lr=%#llx sp=%#llx fp=%#llx x8=%#llx\n", (unsigned long long)pc,
+                  (unsigned long long)lr, (unsigned long long)sp, (unsigned long long)fp,
+                  (unsigned long long)x8);
+    {   // the guest frame chain (x29: [fp] the caller's frame, [fp + 8] the return address) - the trace the
+        // crash's report needs (the frame at 1008c22b4 and its callers)
+        char frames[8 * 21];
+        frames[0] = 0;
+        size_t n = 0;
+        uint64_t fpx = fp;
+        for (int i = 0; i < 24 && fpx >= GUEST_LO && fpx + 16 <= GUEST_HI && !(fpx & 7); i++) {
+            uint64_t fnext = *(const uint64_t *)(uintptr_t)fpx;
+            uint64_t fret = *(const uint64_t *)(uintptr_t)(fpx + 8);
+            if (n < sizeof frames - 1) { int w = snprintf(frames + n, sizeof frames - n, " %llx", (unsigned long long)fret); if (w > 0) n += (size_t)w; }
+            if (fnext <= fpx) break;
+            fpx = fnext;
+        }
+        fd_printf(fd, "guest frames:%s\n", frames);
+    }
     fd_put(fd, "stack trace:\n");
     void *bt[64];
     int n = capture_backtrace(bt, 64);
@@ -1178,8 +1195,16 @@ static void crash_handler(int sig, siginfo_t *si, void *ctx) {
                 si->si_code == SEGV_ACCERR ? "no access" : si->si_code == SEGV_MAPERR ? "not mapped" : "other", g_fault_wnr,
                 st, (unsigned long long)odd);
     }
+    {   // (the targeted crash log: signal, fault addr, pc, x8, and the guest frame chain - for the next run)
+        fprintf(stderr, "TARGETED CRASH: sig=%d fa=%#llx pc=%#llx x8=%#llx lr=%#llx sp=%#llx fp=%#llx\n", sig,
+                (unsigned long long)fa, (unsigned long long)pc,
+                (unsigned long long)uc->uc_mcontext.regs[8], (unsigned long long)lr,
+                (unsigned long long)uc->uc_mcontext.sp,
+                (unsigned long long)uc->uc_mcontext.regs[29]);
+    }
     // The native crash section reaches the journal before any slow report work (and without the log thread).
-    crash_write_section("CRASH", sig, si->si_code, fa, pc, lr, uc->uc_mcontext.sp, uc->uc_mcontext.regs[29], NULL);
+    crash_write_section("CRASH", sig, si->si_code, fa, pc, lr, uc->uc_mcontext.sp, uc->uc_mcontext.regs[29],
+                        uc->uc_mcontext.regs[8], NULL);
     char what[32];
     snprintf(what, sizeof what, "signal %d", sig);
     if (pc >= GUEST_LO && pc < GUEST_HI) {  // (the game's own code on the CPU: its registers are the signal's, not the Cpu's)
