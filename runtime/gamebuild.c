@@ -2,6 +2,7 @@
 #include "gamebuild.h"
 
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,50 @@
 #include "paths.h"
 #include "platform.h"
 #include "rt.h"
+
+#ifdef __ANDROID__
+// The build log for the menu's copy button: <internal>/gamebuild.log, truncated at the start of each run. Written
+// beside the runtime's stderr (logcat) so a failed build can be sent without adb.
+#undef LOG
+static pthread_mutex_t g_build_log_lock = PTHREAD_MUTEX_INITIALIZER;
+static FILE *g_build_log_file;
+
+static void build_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void build_log(const char *fmt, ...) {
+    va_list ap, ap_file;
+    va_start(ap, fmt);
+    va_copy(ap_file, ap);
+    vfprintf(stderr, fmt, ap);
+    pthread_mutex_lock(&g_build_log_lock);
+    if (g_build_log_file) {
+        vfprintf(g_build_log_file, fmt, ap_file);
+        fflush(g_build_log_file);
+    }
+    pthread_mutex_unlock(&g_build_log_lock);
+    va_end(ap_file);
+    va_end(ap);
+}
+#define LOG(...) build_log(__VA_ARGS__)
+
+static void build_log_open(void) {
+    const char *in = plat_internal_storage_path();
+    if (!in || !*in) return;
+    char path[1200];
+    if ((size_t)snprintf(path, sizeof path, "%s/gamebuild.log", in) >= sizeof path) return;
+    pthread_mutex_lock(&g_build_log_lock);
+    g_build_log_file = fopen(path, "wb");
+    pthread_mutex_unlock(&g_build_log_lock);
+}
+
+static void build_log_close(void) {
+    pthread_mutex_lock(&g_build_log_lock);
+    if (g_build_log_file) {
+        fclose(g_build_log_file);
+        g_build_log_file = NULL;
+    }
+    pthread_mutex_unlock(&g_build_log_lock);
+}
+#endif
 
 #ifdef __ANDROID__
 // Android (docs/las/ANDROID-PORT.md, Fase 6): the generator runs on the app's Python (libpymain.so, its standard library
@@ -560,15 +605,35 @@ static bool may_start_another(int nrun, int jobs) {
 // ------------------------------------------------------------------ the build
 bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size_t why_size) {
     uint64_t t0 = plat_now_ns();
+#ifdef __ANDROID__
+    build_log_open();
+#endif
     static bool registered;
     if (!registered) registered = true, atexit(end_all);
     Tools t;
     if (!find_tools(&t)) {
         snprintf(why, why_size, "the game code builder is missing from this copy of RaymanLegendsAndroid");
+#ifdef __ANDROID__
+        LOG("[gamebuild] %s\n", why);
+        build_log_close();
+#endif
         return false;
     }
-    char work[1100], lib[1100], tmp[1100];
+#ifdef __ANDROID__
+    const char *internal = plat_internal_storage_path();
+    if (!internal || !*internal) {
+        snprintf(why, why_size, "internal storage is unavailable");
+        LOG("[gamebuild] %s\n", why);
+        build_log_close();
+        return false;
+    }
+#endif
+    char work[1100], lib[1100], tmp[1100], idp[1200];
+#ifdef __ANDROID__
+    snprintf(work, sizeof work, "%s/gamebuild", internal);
+#else
     snprintf(work, sizeof work, "%s" SEP ".gamebuild", game_dir);
+#endif
     snprintf(lib, sizeof lib, "%s" SEP "%s", game_dir, GAMELIB_NAME);
     snprintf(tmp, sizeof tmp, "%s" SEP "%s.tmp", work, GAMELIB_NAME);
 #ifdef __ANDROID__
@@ -576,30 +641,53 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     // mounted noexec: dlopen refuses it) - the temporary file there too (a rename can't cross the two). 1.6.0's and
     // 1.8.2's in their own place there (paths.c rt_version_game_lib).
     {
-        char exe[1100], own[1024];
-        if (rt_version_game_lib(rt_game_dir_version(game_dir), own, sizeof own)) {
-            snprintf(lib, sizeof lib, "%s", own);
-            snprintf(tmp, sizeof tmp, "%s.tmp", own);
-            snprintf(exe, sizeof exe, "%s", own);
-            char *sl = strrchr(exe, '/');
-            if (sl) *sl = 0, mkdir(exe, 0755);
+        char exe[1100];
+        bool have = false;
+        if (rt_version_game_lib(rt_game_dir_version(game_dir), lib, sizeof lib)) {
+            have = true;
         } else if (plat_exe_path(exe, sizeof exe)) {
             char *sl = strrchr(exe, '/');
             if (sl) *sl = 0;
             snprintf(lib, sizeof lib, "%s/%s", exe, GAMELIB_NAME);
-            snprintf(tmp, sizeof tmp, "%s/%s.tmp", exe, GAMELIB_NAME);
+            have = true;
+        }
+        if (!have) {
+            snprintf(why, why_size, "the game code's folder is unavailable");
+            LOG("[gamebuild] %s\n", why);
+            build_log_close();
+            return false;
+        }
+        snprintf(tmp, sizeof tmp, "%s.tmp", lib);
+        snprintf(idp, sizeof idp, "%s.id", lib);
+        char dir[1100];
+        snprintf(dir, sizeof dir, "%s", lib);
+        char *sl = strrchr(dir, '/');
+        if (sl) {
+            *sl = 0;
+            mkdir(dir, 0755);
         }
     }
+#else
+    snprintf(idp, sizeof idp, "%s.id", lib);
 #endif
     // A build the system stopped (the app closed: issues #18, #25) goes on where it was: the objects compiled for the same
-    // game code by the same builder stay in .gamebuild (each with a .ok beside it once whole); only the rest is compiled
+    // game code by the same builder stay in the work folder (each with a .ok beside it once whole); only the rest is
+    // compiled.
     char stamp[256], stamp_path[1200];
     build_stamp(game_dir, stamp, sizeof stamp);
+#ifdef __ANDROID__
+    snprintf(stamp_path, sizeof stamp_path, "%s/stamp.txt", work);
+#else
     snprintf(stamp_path, sizeof stamp_path, "%s" SEP "stamp.txt", work);
+#endif
     bool resume = same_text(stamp_path, stamp);
+#ifdef __ANDROID__
+    if (!resume) plat_remove_tree(work);
+#else
     if (!resume) rt_remove_game_file(game_dir, ".gamebuild");
     rt_remove_game_file(game_dir, GAMELIB_NAME);
     rt_remove_game_file(game_dir, GAMELIB_NAME ".id");
+#endif
     mkdir(work, 0755);
     {
         FILE *sf = fopen(stamp_path, "wb");
@@ -609,11 +697,8 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
 #ifdef __ANDROID__
     android_env(work);
     load_hot_for(game_dir);
-    {   // (the previous one in internal storage: a failed build must not leave it looking current)
-        char idp[1200];
-        snprintf(idp, sizeof idp, "%s.id", lib);
-        remove(lib), remove(idp);
-    }
+    // (the previous one in internal storage: a failed build must not leave it looking current)
+    remove(lib), remove(idp);
 #endif
     if (t.zig) {  // its caches in the work folder too (deleted below), not ~/.cache: hundreds of MB, used once
         char zc[1200];
@@ -865,8 +950,6 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     }
     if (ok) {
         remove(lib);
-        char idp[1100];
-        snprintf(idp, sizeof idp, "%s.id", lib);
         FILE *f = NULL;
         char want[128];  // (GAMELIB_ID, and the code mods' fingerprint: runtime/gamelib.c)
         gamelib_expected_id(game_dir, want, sizeof want);
@@ -879,12 +962,17 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     free(units.u);
     if (resumed) LOG("[gamebuild] %d files compiled before the app closed: not again\n", resumed);
     // the C, the objects, the logs - kept after a failure, for the next build to go on from
-    if (ok) rt_remove_game_file(game_dir, ".gamebuild");
 #ifdef __ANDROID__
+    if (ok) plat_remove_tree(work);
     LOG("[gamebuild] %llu of %llu functions cold (optnone, or %llu files all cold at -O0), %llu giant (their files at "
         "-O0)\n", g_cold_fns, g_all_fns, g_cold_files, g_heavy_fns);
+#else
+    if (ok) rt_remove_game_file(game_dir, ".gamebuild");
 #endif
     LOG("[gamebuild] %s in %.0fs\n", ok ? "done" : "failed", (double)(plat_now_ns() - t0) / 1e9);
     if (ok && o->progress) o->progress(1, "Finishing...");
+#ifdef __ANDROID__
+    build_log_close();
+#endif
     return ok;
 }

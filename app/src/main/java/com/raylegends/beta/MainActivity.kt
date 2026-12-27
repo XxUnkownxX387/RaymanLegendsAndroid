@@ -1,9 +1,13 @@
 package com.raylegends.beta
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
@@ -11,6 +15,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -21,9 +27,11 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
+import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import com.raylegends.beta.ui.ArtworkBackdropView
+import com.raylegends.beta.ui.BuildView
 import com.raylegends.beta.ui.Palette
 import com.raylegends.beta.ui.Screen
 import com.raylegends.beta.ui.Screens
@@ -47,6 +55,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var currentView: View? = null
     private var currentScreen: Screen = Screen.HOME
     private val history = ArrayDeque<Screen>()
+    private var buildView: BuildView? = null
+    private val buildHandler = Handler(Looper.getMainLooper())
+    private var buildPolling = false
 
     private var nativeRunning = false
     private var backCallback: Any? = null
@@ -123,6 +134,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         background.dimAmount = when (target) {
             Screen.SETTINGS -> 0.46f
             Screen.PLAY_INFO -> 0.24f
+            Screen.BUILD -> 0.24f
             Screen.HOME -> 0f
             Screen.DIAGNOSTIC -> 0f
         }
@@ -139,8 +151,17 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 ::openPlayInfo,
             )
             Screen.DIAGNOSTIC -> buildDiagnostic()
+            Screen.BUILD -> Screens.buildView(
+                this, ui, ::openGame, ::retryBuild, ::copyBuildLog, ::goBack,
+            )
         }
         currentView = next
+        if (next is BuildView) {
+            buildView = next
+            refreshBuild()
+        } else {
+            buildView = null
+        }
         content.addView(
             next,
             FrameLayout.LayoutParams(
@@ -183,7 +204,81 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             showAllFilesAccessDialog()
             return
         }
+        if (!BuildService.gameCodePresent(this)) {
+            startBuild()
+            return
+        }
         startActivity(Intent(this, GameActivity::class.java))
+    }
+
+    // --------------------------------------------------- Construction du code du jeu
+
+    private val buildPoller = object : Runnable {
+        override fun run() {
+            if (currentScreen != Screen.BUILD) {
+                buildPolling = false
+                return
+            }
+            refreshBuild()
+            if (BuildService.isRunning()) {
+                buildHandler.postDelayed(this, 300L)
+            } else {
+                buildPolling = false
+            }
+        }
+    }
+
+    private fun startBuild() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQUEST_POST_NOTIFICATIONS,
+            )
+        }
+        BuildService.start(this)
+        show(Screen.BUILD)
+        startBuildPolling()
+    }
+
+    private fun retryBuild() {
+        BuildService.start(this)
+        startBuildPolling()
+    }
+
+    private fun startBuildPolling() {
+        if (buildPolling) return
+        buildPolling = true
+        buildHandler.removeCallbacks(buildPoller)
+        buildHandler.post(buildPoller)
+    }
+
+    private fun stopBuildPolling() {
+        buildPolling = false
+        buildHandler.removeCallbacks(buildPoller)
+    }
+
+    private fun refreshBuild() {
+        val view = buildView ?: return
+        view.update(
+            BuildService.getState(),
+            BuildService.getPercent(),
+            BuildService.getStep(),
+            BuildService.getError(),
+        )
+    }
+
+    private fun copyBuildLog() {
+        val text = BuildService.logText(this).ifEmpty { "Journal de construction vide." }
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        if (clipboard != null) {
+            clipboard.setPrimaryClip(ClipData.newPlainText("Journal de construction", text))
+            Toast.makeText(this, "Journal copié dans le presse-papiers.", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "Presse-papiers indisponible.", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun canManageAllFilesAccess(): Boolean {
@@ -354,7 +449,21 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (currentScreen == Screen.BUILD) {
+            refreshBuild()
+            if (BuildService.isRunning()) startBuildPolling()
+        }
+    }
+
+    override fun onPause() {
+        stopBuildPolling()
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        stopBuildPolling()
         stopNative()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             (backCallback as? OnBackInvokedCallback)?.let {
@@ -369,6 +478,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeStop()
 
     companion object {
+        private const val REQUEST_POST_NOTIFICATIONS = 1001
+
         init {
             System.loadLibrary("rl_runtime")
         }

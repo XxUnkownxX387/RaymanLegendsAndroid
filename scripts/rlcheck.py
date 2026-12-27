@@ -8,10 +8,14 @@ dépôt, et — si un APK est présent — que le ZIP contient les bibliothèque
 attendues (libmain.so, librl_runtime.so, libSDL3.so, libshaderc_shared.so) et
 le bon package com.raylegends.beta[.debug].
 
+Avec --require-gen, vérifie en plus la présence des outils de génération dans
+l'APK (libzig, libpymain, libpython3.14, capstone, unicorn, lz4, assets/gen
+complet et absence de hot_functions_*). Utilisé par la CI après build_gen_deps.sh.
+
 Sans APK, la vérification se limite à la configuration Gradle (sourceSets,
 packaging) qui produirait ces bibliothèques.
 
-Usage : python3 scripts/rlcheck.py
+Usage : python3 scripts/rlcheck.py [--require-gen]
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import sys
 import zipfile
 from pathlib import Path, PurePosixPath
 
@@ -42,6 +47,40 @@ EXPECTED_APK_LIBS = {
     "libSDL3.so",
     "libshaderc_shared.so",
 }
+
+EXPECTED_GEN_LIBS = {
+    "libzig.so",
+    "libpymain.so",
+    "libpython3.14.so",
+    "libcapstone.so",
+    "libunicorn.so",
+    "liblz4.so",
+}
+
+EXPECTED_GEN_ASSETS = {
+    "assets/gen.id",
+    "assets/gen/tools/gen.py",
+    "assets/gen/tools/lifter.py",
+    "assets/gen/tools/analyze.py",
+    "assets/gen/tools/nso.py",
+    "assets/gen/tools/passes.py",
+    "assets/gen/tools/patches.py",
+    "assets/gen/tools/simd_c.py",
+    "assets/gen/gamelib-src/cpu.h",
+    "assets/gen/gamelib-src/simd.h",
+    "assets/gen/gamelib-src/simd_fp.h",
+    "assets/gen/gamelib-src/gamelib.h",
+    "assets/gen/gamelib-src/gamelib_entry.c",
+    "assets/gen/gamelib-src/hle_symbols.txt",
+    "assets/gen/python/lib/python3.14/os.py",
+    "assets/gen/zig/lib/compiler_rt.zig",
+}
+
+EXPECTED_GEN_ASSET_PREFIXES = (
+    "assets/gen/site/capstone/",
+    "assets/gen/site/unicorn/",
+    "assets/gen/site/lz4/",
+)
 
 # Répertoires dont le contenu n'est pas versionné (dépendances tierces).
 IGNORED_TOP = {"android/deps/src", "android/deps/work", "android/deps/out"}
@@ -193,19 +232,40 @@ def apk_manifest_package(apk: Path) -> str | None:
     return None
 
 
-def check_apk(apk: Path) -> list[str]:
+def check_apk(apk: Path, require_gen: bool = False) -> list[str]:
     violations: list[str] = []
     try:
         with zipfile.ZipFile(apk) as z:
             names = z.namelist()
             for entry in names:
                 violations.extend(apk_entry_violations(entry))
+                if HOT_FUNCS_RE.match(PurePosixPath(entry).name):
+                    violations.append(f"hot_functions_* interdit dans l'APK : {entry}")
             basenames = {PurePosixPath(n).name for n in names}
             missing = sorted(set(EXPECTED_APK_LIBS) - basenames)
             if missing:
                 violations.append(
                     f"bibliothèque attendue absente de l'APK : {', '.join(missing)}"
                 )
+            if require_gen:
+                missing_gen = sorted(EXPECTED_GEN_LIBS - basenames)
+                if missing_gen:
+                    violations.append(
+                        "bibliothèque gen attendue absente de l'APK : "
+                        + ", ".join(missing_gen)
+                    )
+                name_set = set(names)
+                missing_assets = sorted(EXPECTED_GEN_ASSETS - name_set)
+                if missing_assets:
+                    violations.append(
+                        "asset gen attendu absent de l'APK : "
+                        + ", ".join(missing_assets)
+                    )
+                for prefix in EXPECTED_GEN_ASSET_PREFIXES:
+                    if not any(n.startswith(prefix) for n in names):
+                        violations.append(
+                            f"asset gen attendu absent de l'APK : {prefix}*"
+                        )
     except zipfile.BadZipFile:
         violations.append(f"APK non ZIP : {apk}")
         return violations
@@ -245,14 +305,17 @@ def check_gradle_config() -> list[str]:
 
 
 def main() -> int:
+    require_gen = "--require-gen" in sys.argv[1:]
     violations: list[str] = []
     violations.extend(check_repo())
     apks = find_apks()
     if apks:
         for apk in apks:
-            violations.extend(check_apk(apk))
+            violations.extend(check_apk(apk, require_gen=require_gen))
     else:
         violations.extend(check_gradle_config())
+        if require_gen:
+            violations.append("aucun APK trouvé pour vérifier les outils gen")
     if violations:
         for item in violations:
             print(f"VIOLATION : {item}")

@@ -64,11 +64,12 @@ jobs:
           ./gradlew assembleDebug --no-daemon --console=plain
         timeout-minutes: 60
 
-      - name: Vérifier les bibliothèques dans l'APK
+      - name: Vérifier les bibliothèques et les outils gen dans l'APK
         run: |
           set -euo pipefail
           apk=$(find app/build -type f -name "*.apk" | head -1)
-          python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); names=z.namelist(); miss=[x for x in ("libmain.so","libSDL3.so") if not any(n.endswith("/"+x) or n==x for n in names)]; sys.exit("APK sans: "+", ".join(miss)) if miss else print("APK contient libmain.so et libSDL3.so")' "$apk"
+          test -n "$apk"
+          python3 scripts/rlcheck.py --require-gen
 
       - name: tests
         run: python3 -m unittest discover -s tests -v
@@ -83,7 +84,10 @@ jobs:
           find app/build -type f -name "*.apk" -exec cp {} artifacts/ \;
           find app/build -type f \
             \( -name "libmain.so" -o -name "librl_runtime.so" \
-               -o -name "libSDL3.so" -o -name "libshaderc_shared.so" \) \
+               -o -name "libSDL3.so" -o -name "libshaderc_shared.so" \
+               -o -name "libzig.so" -o -name "libpymain.so" \
+               -o -name "libpython3.14.so" -o -name "libcapstone.so" \
+               -o -name "libunicorn.so" -o -name "liblz4.so" \) \
             -exec cp {} artifacts/ \;
 
       - name: Publier les artefacts
@@ -183,12 +187,13 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon --console=plain
 
-      - name: Vérifier les bibliothèques dans l'APK
+      - name: Vérifier les bibliothèques et les outils gen dans l'APK
         if: steps.check.outputs.has_secrets == 'true'
         run: |
           set -euo pipefail
           apk=$(find app/build -type f -name "*.apk" | head -1)
-          python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); names=z.namelist(); miss=[x for x in ("libmain.so","libSDL3.so") if not any(n.endswith("/"+x) or n==x for n in names)]; sys.exit("APK sans: "+", ".join(miss)) if miss else print("APK contient libmain.so et libSDL3.so")' "$apk"
+          test -n "$apk"
+          python3 scripts/rlcheck.py --require-gen
 
       - name: Collecter les artefacts (APK release + bibliothèques du runtime)
         if: steps.check.outputs.has_secrets == 'true'
@@ -198,7 +203,10 @@ jobs:
           find app/build -type f -name "*.apk" -exec cp {} artifacts/ \;
           find app/build -type f \
             \( -name "libmain.so" -o -name "librl_runtime.so" \
-               -o -name "libSDL3.so" -o -name "libshaderc_shared.so" \) \
+               -o -name "libSDL3.so" -o -name "libshaderc_shared.so" \
+               -o -name "libzig.so" -o -name "libpymain.so" \
+               -o -name "libpython3.14.so" -o -name "libcapstone.so" \
+               -o -name "libunicorn.so" -o -name "liblz4.so" \) \
             -exec cp {} artifacts/ \;
 
       - name: Publier les artefacts release

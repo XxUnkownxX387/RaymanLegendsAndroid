@@ -37,6 +37,7 @@
 #endif
 #include <spawn.h>
 
+#include "../gamebuild.h"
 #include "../input_bind.h"
 #include "../paths.h"
 #include "../platform.h"
@@ -720,16 +721,96 @@ void plat_thread_realtime(uint64_t period_ns) {
 // ---- process
 void plat_init(void) { log_to_logcat(); }
 
+// The app's internal storage folder (GameActivity / BuildService set LARECOMP_INTERNAL_DIR before the runtime starts).
+const char *plat_internal_storage_path(void) {
+    const char *in = getenv("LARECOMP_INTERNAL_DIR");
+    if (in && *in) return in;
+    return SDL_GetAndroidInternalStoragePath();
+}
+
 // "The executable": a file in the folder the app copies its shipped resources to (internal storage, files/res: the
 // Baloo font, the icon, ...), so runtime/paths.c finds them next to it as on the desktop. Native libraries stay in
 // nativeLibraryDir (LARECOMP_NATIVE_LIB_DIR, set by the activity).
 bool plat_exe_path(char *buf, size_t size) {
-    const char *files = SDL_GetAndroidInternalStoragePath();
+    const char *files = plat_internal_storage_path();
     if (!files) return false;
     return (size_t)snprintf(buf, size, "%s/res/raylegends", files) < size;
 }
 
 void plat_exec(char *const argv[]) { (void)argv; }  // (an app process can't replace itself: the caller reports it)
+
+// ---- game code builder (runtime/gamebuild.c, BuildService.java)
+// The service runs the native build on its worker thread: libmain.so is loaded there after the environment is set,
+// then nativeBuild is called. Progress goes to BuildService.buildProgress(int, String) on the same JNI thread.
+static __thread struct {
+    JNIEnv *env;
+    jclass cls;
+    jmethodID progress;
+    int last_pct;
+    const char *last_step;
+} g_build_cb;
+
+static void build_progress_cb(double f, const char *step) {
+    if (!g_build_cb.env || !g_build_cb.cls || !g_build_cb.progress) return;
+    int pct = (int)(f * 100.0);
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    if (pct == g_build_cb.last_pct && step == g_build_cb.last_step) return;
+    g_build_cb.last_pct = pct;
+    g_build_cb.last_step = step;
+    jstring js = (*g_build_cb.env)->NewStringUTF(g_build_cb.env, step ? step : "");
+    if (js) {
+        (*g_build_cb.env)->CallStaticVoidMethod(g_build_cb.env, g_build_cb.cls, g_build_cb.progress, (jint)pct, js);
+        (*g_build_cb.env)->DeleteLocalRef(g_build_cb.env, js);
+    }
+    if ((*g_build_cb.env)->ExceptionCheck(g_build_cb.env)) (*g_build_cb.env)->ExceptionClear(g_build_cb.env);
+}
+
+static char *jni_dup_utf(JNIEnv *env, jstring s) {
+    if (!s) return NULL;
+    const char *p = (*env)->GetStringUTFChars(env, s, NULL);
+    if (!p) return NULL;
+    char *copy = strdup(p);
+    (*env)->ReleaseStringUTFChars(env, s, p);
+    return copy;
+}
+
+JNIEXPORT jstring JNICALL Java_com_raylegends_beta_BuildService_nativeBuild(
+        JNIEnv *env, jclass cls, jstring jgame, jstring jgen, jstring jlib, jstring jinternal, jint jobs) {
+    char *game = jni_dup_utf(env, jgame), *gen = jni_dup_utf(env, jgen);
+    char *lib = jni_dup_utf(env, jlib), *internal = jni_dup_utf(env, jinternal);
+    jstring result = NULL;
+    if (!game || !gen || !lib || !internal) {
+        result = (*env)->NewStringUTF(env, "missing build paths");
+        goto done;
+    }
+    setenv("LARECOMP_GAME_DIR", game, 1);
+    setenv("LARECOMP_GEN_DIR", gen, 1);
+    setenv("LARECOMP_NATIVE_LIB_DIR", lib, 1);
+    setenv("LARECOMP_INTERNAL_DIR", internal, 1);
+
+    memset(&g_build_cb, 0, sizeof g_build_cb);
+    g_build_cb.env = env;
+    g_build_cb.cls = cls;
+    g_build_cb.last_pct = -1;
+    g_build_cb.progress = (*env)->GetStaticMethodID(env, cls, "buildProgress", "(ILjava/lang/String;)V");
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        g_build_cb.progress = NULL;
+    }
+    GameBuildOpts o = {build_progress_cb, (int)jobs};
+    char why[512] = "";
+    bool ok = gamebuild_run(game, &o, why, sizeof why);
+    memset(&g_build_cb, 0, sizeof g_build_cb);
+    if (!ok) result = (*env)->NewStringUTF(env, why[0] ? why : "the game code build failed");
+
+done:
+    free(game);
+    free(gen);
+    free(lib);
+    free(internal);
+    return result;
+}
 
 // ---- diagnostics
 // The fatal path stays on the calling thread. Keep its reason through the backtrace so an Android tester can

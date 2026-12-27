@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">RaymanLegendsAndroid</string>
+    <string name="build_title">Construction du code du jeu</string>
+    <string name="build_text">Préparation de la compilation…</string>
+    <string name="build_channel">Construction du code du jeu</string>
 </resources>

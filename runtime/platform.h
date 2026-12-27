@@ -108,6 +108,8 @@ void plat_adpf_stats(PlatAdpfStats *out);
 // A new thread back on every core: threads inherit the creating thread's affinity, and the presenting thread is
 // pinned to the fastest cores (platform/android.c)
 void plat_thread_unpin(void);
+// Internal storage folder (filesDir, LARECOMP_INTERNAL_DIR, else SDL's); used before the activity starts the runtime.
+const char *plat_internal_storage_path(void);
 #endif
 
 #ifdef __cplusplus

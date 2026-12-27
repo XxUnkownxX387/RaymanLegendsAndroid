@@ -164,7 +164,7 @@ int rt_game_dir_version(const char *game_dir) {
 bool rt_version_game_lib(int v, char *out, size_t n) {
     if (v != 160 && v != 182 && v != 190) return false;
 #ifdef __ANDROID__
-    const char *in = SDL_GetAndroidInternalStoragePath();
+    const char *in = plat_internal_storage_path();
     return in && (size_t)snprintf(out, n, "%s/v%d/%s", in, v, GAMELIB_NAME) < n;
 #else
     char r[1024];
@@ -189,7 +189,7 @@ void rt_paths_init(void) {
 #elif defined(__ANDROID__)
         // the app's external files folder (Android/data/<package>/files): reachable over adb and from file managers
         const char *ext = SDL_GetAndroidExternalStoragePath();
-        snprintf(root, sizeof root, "%s", ext ? ext : SDL_GetAndroidInternalStoragePath());
+        snprintf(root, sizeof root, "%s", ext ? ext : plat_internal_storage_path());
 #elif defined(__linux__)
         // (the AppImage is read-only): $XDG_DATA_HOME/raylegends, ~/.local/share/raylegends by default
         const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");

@@ -1,6 +1,14 @@
 package com.raylegends.beta.ui
 
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
@@ -8,10 +16,12 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
+import com.raylegends.beta.BuildService
 import com.raylegends.beta.SettingsStore
 
 /** Écrans du menu d'accueil. */
-enum class Screen { HOME, PLAY_INFO, SETTINGS, DIAGNOSTIC }
+enum class Screen { HOME, PLAY_INFO, SETTINGS, DIAGNOSTIC, BUILD }
 
 /** Textes de l'interface, centralisés pour faciliter une future localisation. */
 object Copy {
@@ -82,6 +92,19 @@ object Copy {
     const val DiagnosticBadge = "DIAGNOSTIC VULKAN · #FF7A1A"
     const val DiagnosticHint = "Rendu natif de validation — aucune logique de jeu."
     const val DiagnosticExit = "Quitter le diagnostic"
+
+    const val BuildTitle = "Construction du code du jeu"
+    const val BuildSubtitle =
+        "Le dump est lu sur place ; le code compilé reste dans le stockage privé de l'application."
+    const val BuildNote =
+        "La compilation peut prendre plusieurs minutes. Vous pouvez laisser l'écran s'éteindre : le service continue."
+    const val BuildPreparing = "Préparation…"
+    const val BuildFinished = "Terminé"
+    const val BuildFailed = "Échec"
+    const val BuildLaunch = "Lancer le jeu"
+    const val BuildRetry = "Réessayer"
+    const val BuildCopyLog = "Copier le journal"
+    const val BuildErrorFallback = "La construction du code du jeu a échoué."
 }
 
 object Screens {
@@ -611,6 +634,17 @@ object Screens {
         return root
     }
 
+    // ------------------------------------------------------- Construction du jeu
+
+    fun buildView(
+        activity: Activity,
+        ui: Ui,
+        onLaunch: () -> Unit,
+        onRetry: () -> Unit,
+        onCopyLog: () -> Unit,
+        onBack: () -> Unit,
+    ): BuildView = BuildView(activity, ui, onLaunch, onRetry, onCopyLog, onBack)
+
     // -------------------------------------------------------------- Paramètres
 
     fun settings(
@@ -933,5 +967,292 @@ object Screens {
         )
 
         return overlay
+    }
+}
+
+/** Barre de progression dessinée à la main (aucun drawable XML). */
+@SuppressLint("ViewConstructor")
+class BuildProgressBar(context: Context) : View(context) {
+
+    private val ui = Ui(context)
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val track = RectF()
+    private val fill = RectF()
+    private var shader: Shader? = null
+
+    var progress: Float = 0f
+        set(value) {
+            val clamped = value.coerceIn(0f, 1f)
+            if (field == clamped) return
+            field = clamped
+            invalidate()
+        }
+
+    fun setProgress(percent: Int) {
+        progress = percent / 100f
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w <= 0 || h <= 0) return
+        shader = LinearGradient(
+            0f,
+            0f,
+            w.toFloat(),
+            0f,
+            intArrayOf(Palette.TurquoiseDeep, Palette.Turquoise, Palette.GoldLight),
+            floatArrayOf(0f, 0.62f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val inset = h * 0.18f
+        track.set(inset, inset, w - inset, h - inset)
+        val radius = track.height() / 2f
+
+        trackPaint.style = Paint.Style.FILL
+        trackPaint.color = Palette.BarFill
+        canvas.drawRoundRect(track, radius, radius, trackPaint)
+
+        trackPaint.style = Paint.Style.STROKE
+        trackPaint.strokeWidth = ui.rawDp(1f).coerceAtLeast(1).toFloat()
+        trackPaint.color = Palette.BarStroke
+        canvas.drawRoundRect(track, radius, radius, trackPaint)
+        trackPaint.style = Paint.Style.FILL
+
+        val p = progress.coerceIn(0f, 1f)
+        if (p > 0f) {
+            fill.set(track.left, track.top, track.left + track.width() * p, track.bottom)
+            fillPaint.shader = shader
+            canvas.drawRoundRect(fill, radius, radius, fillPaint)
+        }
+    }
+}
+
+/** Écran de construction du code du jeu sur l'appareil (BuildService). */
+@SuppressLint("ViewConstructor")
+class BuildView(
+    activity: Activity,
+    ui: Ui,
+    onLaunch: () -> Unit,
+    onRetry: () -> Unit,
+    onCopyLog: () -> Unit,
+    onBack: () -> Unit,
+) : FrameLayout(activity) {
+
+    val progressBar = BuildProgressBar(activity)
+    val stepText: TextView
+    val percentText: TextView
+    val errorText: TextView
+    val launchButton: GlowButton
+    val retryButton: GlowButton
+    val copyButton: GlowButton
+    val backButton: GlowButton
+
+    init {
+        val scroll = ScrollView(activity).apply {
+            isFillViewport = true
+            clipToPadding = false
+            setPadding(ui.dp(20f), ui.dp(14f), ui.dp(20f), ui.dp(14f))
+        }
+        addView(
+            scroll,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+
+        val inner = FrameLayout(activity)
+        scroll.addView(
+            inner,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        val card = UiKit.card(activity, ui, 22f)
+        val width = ui.adaptiveWidth(0.84f, 610f, insetDp = 48f)
+        inner.addView(
+            card,
+            FrameLayout.LayoutParams(width, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.CENTER
+                topMargin = ui.dp(4f)
+                bottomMargin = ui.dp(4f)
+            },
+        )
+
+        val header = UiKit.row(activity)
+        header.addView(
+            UiKit.iconBadge(activity, ui, Glyph.NEXT, Palette.Gold, 44f),
+            LinearLayout.LayoutParams(ui.dp(44f), ui.dp(44f)),
+        )
+        val headerTexts = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        headerTexts.addView(
+            UiKit.text(activity, ui, Copy.BuildTitle, 24f, Palette.TextPrimary, bold = true),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        headerTexts.addView(
+            UiKit.text(activity, ui, Copy.BuildSubtitle, 11f, Palette.TextSecondary).apply {
+                setLineSpacing(0f, 1.18f)
+            },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(3f) },
+        )
+        header.addView(
+            headerTexts,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = ui.dp(12f)
+            },
+        )
+        card.addView(
+            header,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        card.addView(UiKit.divider(activity, ui))
+
+        card.addView(
+            progressBar,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                ui.dp(24f).coerceAtLeast(ui.rawDp(18f)),
+            ),
+        )
+
+        val statusRow = UiKit.row(activity)
+        stepText = UiKit.text(activity, ui, Copy.BuildPreparing, 13f, Palette.TextPrimary, bold = true)
+        statusRow.addView(
+            stepText,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        percentText = UiKit.text(activity, ui, "0 %", 13f, Palette.Gold, bold = true)
+        statusRow.addView(
+            percentText,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = ui.dp(10f) },
+        )
+        card.addView(
+            statusRow,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(10f) },
+        )
+
+        errorText = UiKit.text(activity, ui, "", 12f, Palette.Danger).apply {
+            setLineSpacing(0f, 1.22f)
+            visibility = View.GONE
+        }
+        card.addView(
+            errorText,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(10f) },
+        )
+
+        card.addView(
+            UiKit.text(activity, ui, Copy.BuildNote, 10f, Palette.TextMuted).apply {
+                setLineSpacing(0f, 1.20f)
+            },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(10f) },
+        )
+
+        val buttonHeight = maxOf(ui.dp(48f), ui.rawDp(48f))
+        launchButton = GlowButton(activity, Copy.BuildLaunch, Glyph.PLAY, ButtonStyle.PRIMARY, onLaunch).apply {
+            visibility = View.GONE
+        }
+        card.addView(
+            launchButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                buttonHeight,
+            ).apply { topMargin = ui.dp(14f) },
+        )
+        retryButton = GlowButton(activity, Copy.BuildRetry, Glyph.NEXT, ButtonStyle.PRIMARY, onRetry).apply {
+            visibility = View.GONE
+        }
+        card.addView(
+            retryButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                buttonHeight,
+            ).apply { topMargin = ui.dp(14f) },
+        )
+        copyButton = GlowButton(activity, Copy.BuildCopyLog, Glyph.INFO, ButtonStyle.SECONDARY, onCopyLog)
+        card.addView(
+            copyButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                maxOf(ui.dp(46f), ui.rawDp(46f)),
+            ).apply { topMargin = ui.dp(8f) },
+        )
+        backButton = GlowButton(activity, Copy.Back, Glyph.BACK, ButtonStyle.GHOST, onBack)
+        card.addView(
+            backButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                maxOf(ui.dp(44f), ui.rawDp(46f)),
+            ).apply { topMargin = ui.dp(8f) },
+        )
+    }
+
+    fun update(state: Int, percent: Int, step: String, error: String) {
+        val pct = percent.coerceIn(0, 100)
+        when (state) {
+            BuildService.STATE_RUNNING -> {
+                progressBar.setProgress(pct)
+                percentText.text = "$pct %"
+                stepText.text = step.ifBlank { Copy.BuildPreparing }
+                launchButton.visibility = View.GONE
+                retryButton.visibility = View.GONE
+                errorText.visibility = View.GONE
+            }
+            BuildService.STATE_DONE -> {
+                progressBar.setProgress(100)
+                percentText.text = "100 %"
+                stepText.text = Copy.BuildFinished
+                launchButton.visibility = View.VISIBLE
+                retryButton.visibility = View.GONE
+                errorText.visibility = View.GONE
+            }
+            BuildService.STATE_ERROR -> {
+                progressBar.setProgress(0)
+                percentText.text = "0 %"
+                stepText.text = Copy.BuildFailed
+                errorText.text = error.ifBlank { Copy.BuildErrorFallback }
+                errorText.visibility = View.VISIBLE
+                launchButton.visibility = View.GONE
+                retryButton.visibility = View.VISIBLE
+            }
+            else -> {
+                progressBar.setProgress(0)
+                percentText.text = "0 %"
+                stepText.text = step.ifBlank { Copy.BuildPreparing }
+                launchButton.visibility = View.GONE
+                retryButton.visibility = View.GONE
+                errorText.visibility = View.GONE
+            }
+        }
     }
 }
