@@ -1,17 +1,16 @@
 package com.raylegends.beta
 
-import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.provider.Settings
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -189,8 +188,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun canManageAllFilesAccess(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return true
-        return checkSelfPermission(Manifest.permission.MANAGE_EXTERNAL_STORAGE) ==
-            PackageManager.PERMISSION_GRANTED
+        // API 30+ : l'accès « Tous les fichiers » est l'état système (Environment.isExternalStorageManager).
+        return Environment.isExternalStorageManager()
     }
 
     private fun showAllFilesAccessDialog() {

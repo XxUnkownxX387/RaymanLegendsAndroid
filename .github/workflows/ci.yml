@@ -55,6 +55,9 @@ jobs:
       - name: deps
         run: bash android/deps/build_deps.sh
 
+      - name: gen deps
+        run: bash android/deps/build_gen_deps.sh
+
       - name: gradle (assembleDebug)
         run: |
           chmod +x gradlew
@@ -127,6 +130,9 @@ jobs:
 
       - name: deps
         run: bash android/deps/build_deps.sh
+
+      - name: gen deps
+        run: bash android/deps/build_gen_deps.sh
 
       - name: Vérifier la présence des secrets de signature
         id: check

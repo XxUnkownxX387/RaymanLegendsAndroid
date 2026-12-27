@@ -608,8 +608,8 @@ class HomeUiTests(unittest.TestCase):
         for token in (
             "private fun openGame()",
             "private fun canManageAllFilesAccess(): Boolean {",
-            "Manifest.permission.MANAGE_EXTERNAL_STORAGE",
-            "checkSelfPermission",
+            "import android.os.Environment",
+            "isExternalStorageManager",
             "startActivity(Intent(this, GameActivity::class.java))",
             "Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION",
         ):
