@@ -31,6 +31,7 @@ import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import java.io.File
+import java.io.FileWriter
 import com.raylegends.beta.ui.ArtworkBackdropView
 import com.raylegends.beta.ui.BuildView
 import com.raylegends.beta.ui.Palette
@@ -306,6 +307,47 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
+    private fun isCrashMarker(line: String): Boolean {
+        val t = line.trim()
+        return t.startsWith("=====") && t.endsWith("=====")
+    }
+
+    private fun exportDiagnosticLog() {
+        val src = diagnosticLogPaths().firstOrNull { it.isFile }
+        if (src == null) {
+            Toast.makeText(this, "Journal introuvable.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val external = Environment.getExternalStorageDirectory() ?: run {
+            Toast.makeText(this, "Stockage externe indisponible.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val dir = File(external, "Download")
+        if (!dir.isDirectory) dir.mkdirs()
+        val dst = File(dir, "raylegends-export.txt")
+        val reader = src.inputStream().bufferedReader()
+        val before = mutableListOf<String>()
+        val crashLines = mutableListOf<String>()
+        var crashFound = false
+        for (line in reader.lineSequence()) {
+            if (!crashFound) {
+                if (isCrashMarker(line)) {
+                    crashFound = true
+                } else {
+                    before.add(line)
+                    if (before.size > 500) before.removeAt(0)
+                }
+            } else {
+                crashLines.add(line)
+            }
+        }
+        val writer = FileWriter(dst)
+        for (l in crashLines) writer.write(l + "\n")
+        for (l in before) writer.write(l + "\n")
+        writer.close()
+        Toast.makeText(this, "Exporté : $dst", Toast.LENGTH_SHORT).show()
+    }
+
     private fun copyBuildLog() {
         val text = BuildService.logText(this).ifEmpty { "Journal de construction vide." }
         val clipboard = getSystemService(ClipboardManager::class.java)
@@ -412,7 +454,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             ),
         )
         frame.addView(
-            Screens.diagnosticOverlay(this, ui, ::goBack, ::copyDiagnosticLog),
+            Screens.diagnosticOverlay(this, ui, ::goBack, ::copyDiagnosticLog, ::exportDiagnosticLog),
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT,

@@ -1638,13 +1638,9 @@ static void bg_wait(void) {
 NVN(nvnQueuePresentTexture) {
     NvnWindow *w = HOST(NvnWindow, A(1));
     int i = (int)A(2);
-    fprintf(stderr, "[present] objects.c step bg_wait begin (i=%d)\n", i);
-    fflush(stderr);
 #ifdef __ANDROID__
     bg_wait();
 #endif
-    fprintf(stderr, "[present] objects.c step bg_wait end\n");
-    fflush(stderr);
     {   // (which guest thread presents: LARECOMP_PROF_SVC_TID, kernel.c)
         static uint64_t last_id = ~0ull;
         KThread *kt = kernel_current_thread();
@@ -1714,20 +1710,12 @@ NVN(nvnQueuePresentTexture) {
             }
         } else if (on) {
             uint64_t want = last_vs + (uint64_t)n, t0 = plat_now_ns();
-            fprintf(stderr, "[present] objects.c step attente vsync begin (want=%llu)\n", (unsigned long long)want);
-            fflush(stderr);
             while (__atomic_load_n(&g_vsync_count, __ATOMIC_RELAXED) < want) usleep(500);
             g_blocked_ns += plat_now_ns() - t0;
             last_vs = __atomic_load_n(&g_vsync_count, __ATOMIC_RELAXED);
-            fprintf(stderr, "[present] objects.c step attente vsync end (elapsed_ns=%llu)\n", (unsigned long long)(plat_now_ns()-t0));
-            fflush(stderr);
         }
     }
-    fprintf(stderr, "[present] objects.c step backend_present begin (i=%d num=%d)\n", i, w->num);
-    fflush(stderr);
     if (i >= 0 && i < w->num) backend_present(HOST(NvnTexture, w->textures[i]));
-    fprintf(stderr, "[present] objects.c step backend_present end\n");
-    fflush(stderr);
 }
 
 // ================================================================== small state objects

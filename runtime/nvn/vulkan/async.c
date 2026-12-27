@@ -100,8 +100,6 @@ static void *render_main(void *arg) {
         while (q_head == q_tail) pthread_cond_wait(&q_more, &q_lock);
         Req r = q[q_head % QN];
         pthread_mutex_unlock(&q_lock);
-        fprintf(stderr, "[async] thread %lu req type %d id %llu start\n", (unsigned long)pthread_self(), r.type, (unsigned long long)r.id);
-        fflush(stderr);
         vk_wd_set(r.type == REQ_EXEC ? WD_R_TRANSLATE : r.type == REQ_PRESENT ? WD_R_PRESENT_REQ : r.type == REQ_FENCE ? WD_R_FENCE_REQ : WD_R_CALL_REQ, r.id);
         uint64_t t0 = plat_now_ns(), cpu0 = cpu_timing ? render_cpu_ns() : 0;
         extern void vk_tl(const char *what, uint64_t a, uint64_t b);  // (exec.c: LARECOMP_FRAME_TIMELINE)
@@ -112,8 +110,6 @@ static void *render_main(void *arg) {
         if (r.type == REQ_EXEC || r.type == REQ_PRESENT) vk_tl(r.type == REQ_EXEC ? "render: list end" : "render: present end", r.id, 0);
         else if (r.type == REQ_FENCE) nvn_sync_set_seq(r.a, renderer_fence_seq());
         uint64_t elapsed = plat_now_ns() - t0;
-        fprintf(stderr, "[async] thread %lu req type %d id %llu end elapsed_ns %llu\n", (unsigned long)pthread_self(), r.type, (unsigned long long)r.id, (unsigned long long)elapsed);
-        fflush(stderr);
         frame_cpu += cpu_timing ? render_cpu_ns() - cpu0 : elapsed;
         frame_work += elapsed;
         if (r.type == REQ_PRESENT) {

@@ -94,6 +94,7 @@ object Copy {
     const val DiagnosticExit = "Quitter le diagnostic"
     const val DiagnosticLog = "Copier le journal"
     const val DiagnosticLogHint = "raylegends.log / raylegends-previous.log"
+    const val DiagnosticExport = "Exporter"
 
     const val BuildTitle = "Construction du code du jeu"
     const val BuildSubtitle =
@@ -917,7 +918,7 @@ object Screens {
 
     // --------------------------------------------------------------- Diagnostic
 
-    fun diagnosticOverlay(activity: Activity, ui: Ui, onBack: () -> Unit, onCopyLog: () -> Unit): View {
+    fun diagnosticOverlay(activity: Activity, ui: Ui, onBack: () -> Unit, onCopyLog: () -> Unit, onExportLog: () -> Unit): View {
         val overlay = FrameLayout(activity)
 
         val badge = LinearLayout(activity).apply {
@@ -963,6 +964,13 @@ object Screens {
         )
         logPanel.addView(
             GlowButton(activity, Copy.DiagnosticLog, Glyph.INFO, ButtonStyle.SECONDARY, onCopyLog),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                maxOf(ui.dp(42f), ui.rawDp(46f)),
+            ).apply { topMargin = ui.dp(10f) },
+        )
+        logPanel.addView(
+            GlowButton(activity, Copy.DiagnosticExport, Glyph.INFO, ButtonStyle.SECONDARY, onExportLog),
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 maxOf(ui.dp(42f), ui.rawDp(46f)),
