@@ -383,22 +383,48 @@ public class BuildService extends Service {
                     "Dossier du jeu introuvable : " + gameDir.getAbsolutePath()
                             + ". Vérifiez l'accès « Tous les fichiers » et la présence du dump.");
         }
-        checkReadable(new File(gameDir, "exefs/main"), "exefs/main", gameDir);
-        checkReadable(new File(gameDir, "exefs/sdk"), "exefs/sdk", gameDir);
+        StringBuilder problems = new StringBuilder();
+        checkReadable(new File(gameDir, "exefs/main"), "exefs/main", problems);
+        checkReadable(new File(gameDir, "exefs/sdk"), "exefs/sdk", problems);
+        checkReadable(new File(gameDir, "exefs/main.npdm"), "exefs/main.npdm", problems);
+
+        File romfsDir = new File(gameDir, "romfs");
+        File romfsBin = new File(gameDir, "romfs.bin");
+        String dirWhy = null;
+        if (!romfsDir.isDirectory() || !romfsDir.canRead()) {
+            dirWhy = "romfs/ absent ou illisible";
+        } else {
+            String[] entries = romfsDir.list();
+            if (entries == null) dirWhy = "romfs/ illisible";
+            else if (entries.length == 0) dirWhy = "romfs/ vide";
+        }
+        String binWhy = null;
+        if (!romfsBin.isFile()) binWhy = "romfs.bin absent";
+        else binWhy = readableWhy(romfsBin);
+        if (dirWhy != null && binWhy != null) {
+            problems.append("\n- données du jeu manquantes : ").append(dirWhy).append(" et ").append(binWhy);
+        }
+
+        if (problems.length() > 0) {
+            throw new BuildFailure(
+                    "Fichiers du jeu manquants ou illisibles dans " + gameDir.getAbsolutePath() + " :"
+                            + problems
+                            + "\nVérifiez le dump et l'accès « Tous les fichiers ».");
+        }
     }
 
-    private static void checkReadable(File f, String label, File gameDir) throws BuildFailure {
-        if (!f.isFile()) {
-            throw new BuildFailure(
-                    "Fichier du jeu manquant : " + label + " dans " + gameDir.getAbsolutePath()
-                            + ". Vérifiez le dump et l'accès « Tous les fichiers ».");
-        }
+    private static void checkReadable(File f, String label, StringBuilder problems) {
+        String why = readableWhy(f);
+        if (why != null) problems.append("\n- ").append(label).append(" : ").append(why);
+    }
+
+    private static String readableWhy(File f) {
+        if (!f.isFile()) return "fichier absent";
         try (InputStream in = new FileInputStream(f)) {
-            in.read();
+            if (in.read() < 0) return "fichier vide";
+            return null;
         } catch (IOException | SecurityException e) {
-            throw new BuildFailure(
-                    "Impossible de lire " + label + " : " + e.getMessage()
-                            + ". Vérifiez l'accès « Tous les fichiers ».");
+            return "illisible (" + e.getMessage() + ")";
         }
     }
 

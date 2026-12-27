@@ -11,6 +11,7 @@
 #include "codemods.h"
 #include "gamelib.h"
 #include "paths.h"
+#include "romfs_build.h"
 #include "settings.h"
 #include "hle.h"
 #include "kernel.h"
@@ -210,6 +211,18 @@ static void boot(const char *root) {
             struct stat st;
             if (n) g_romfs_link = strdup(target);
             if (n && !(stat(target, &st) == 0 && S_ISREG(st.st_mode))) g_romfs_dir = g_romfs_link;
+        }
+    }
+    if (!g_romfs_link) {  // (the dump's own romfs/ folder: read in place, no romfs.bin copy, unless a whole romfs.bin is there)
+        struct stat st;
+        if (stat(romfs, &st) == 0 && S_ISDIR(st.st_mode)) {
+            char bin[1024], why[128];
+            snprintf(bin, sizeof bin, "%s.bin", romfs);
+            bool has_bin = stat(bin, &st) == 0 && S_ISREG(st.st_mode) && romfs_image_ok(bin, why, sizeof why);
+            if (!has_bin) {
+                g_romfs_link = strdup(romfs);
+                LOG("[fs] game data from %s in place (romfs.bin absent or incomplete)\n", romfs);
+            }
         }
     }
     if (!g_romfs_dir) g_romfs_dir = strdup(romfs);
