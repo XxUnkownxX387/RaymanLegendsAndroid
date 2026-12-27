@@ -83,18 +83,14 @@ object Copy {
     const val AnimationsDesc = "Halos, particules, emblème et transitions."
     const val AudioExportTitle = "Exporter 20 s de PCM (audren)"
     const val AudioExportDesc = "Écrit 20 s de la sortie audren en .wav dans Téléchargements."
-    const val SectionDiagnostic = "DIAGNOSTIC"
-    const val DiagnosticTitle = "Tester le rendu Vulkan (provisoire)"
-    const val DiagnosticDesc =
-        "Ouvre la surface native de validation (#FF7A1A). Aucune logique de jeu."
     const val FutureNote =
         "Les réglages graphiques, audio et commandes seront ajoutés avec le moteur."
     const val Back = "Retour"
 
-    const val DiagnosticBadge = "DIAGNOSTIC VULKAN · #FF7A1A"
-    const val DiagnosticHint = "Rendu natif de validation — aucune logique de jeu."
     const val DiagnosticExit = "Quitter le diagnostic"
     const val DiagnosticExport = "Exporter"
+    const val DiagnosticBadge = "DIAGNOSTIC VULKAN · #FF7A1A"
+    const val DiagnosticHint = "Rendu natif de validation — aucune logique de jeu."
 
     const val BuildTitle = "Construction du code du jeu"
     const val BuildSubtitle =
@@ -799,47 +795,6 @@ object Screens {
 
         card.addView(UiKit.divider(activity, ui))
 
-        card.addView(
-            UiKit.sectionHeader(activity, ui, Copy.SectionDiagnostic, Glyph.INFO, Palette.Gold),
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ),
-        )
-
-        val diagnosticNote = UiKit.glassRow(activity, ui, 12f).apply {
-            isClickable = false
-            isFocusable = false
-            addView(
-                UiKit.iconBadge(activity, ui, Glyph.INFO, Palette.Gold, 28f),
-                LinearLayout.LayoutParams(ui.dp(28f), ui.dp(28f)),
-            )
-            addView(
-                UiKit.text(activity, ui, Copy.DiagnosticDesc, 11f, Palette.TextSecondary).apply {
-                    setLineSpacing(0f, 1.20f)
-                },
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = ui.dp(10f)
-                },
-            )
-        }
-        card.addView(
-            diagnosticNote,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = ui.dp(8f) },
-        )
-        card.addView(
-            GlowButton(activity, Copy.DiagnosticTitle, Glyph.INFO, ButtonStyle.SECONDARY, onDiagnostic),
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                maxOf(ui.dp(48f), ui.rawDp(46f)),
-            ).apply { topMargin = ui.dp(8f) },
-        )
-
-        card.addView(UiKit.divider(activity, ui))
-
         val futureNote = UiKit.glassRow(activity, ui, 12f).apply {
             isClickable = false
             isFocusable = false
@@ -936,36 +891,6 @@ object Screens {
     fun diagnosticOverlay(activity: Activity, ui: Ui, onBack: () -> Unit, onExportLog: () -> Unit): View {
         val overlay = FrameLayout(activity)
 
-        val badge = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(ui.dp(12f), ui.dp(8f), ui.dp(12f), ui.dp(8f))
-            background = GradientDrawable().apply {
-                cornerRadius = ui.rawDp(20f).toFloat()
-                setColor(0xCC05030C.toInt())
-                setStroke(ui.rawDp(1f).coerceAtLeast(1), 0x66FFC53D)
-            }
-        }
-        badge.addView(
-            GlyphView(activity, Glyph.SPARK, Palette.Gold),
-            LinearLayout.LayoutParams(ui.dp(16f), ui.dp(16f)),
-        )
-        badge.addView(
-            UiKit.text(activity, ui, Copy.DiagnosticBadge, 10f, Palette.GoldLight, bold = true, letterSpacing = 0.12f),
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { marginStart = ui.dp(8f) },
-        )
-        overlay.addView(
-            badge,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.START,
-            ).apply { setMargins(ui.dp(18f), ui.dp(14f), 0, 0) },
-        )
-
         overlay.addView(
             GlowButton(activity, Copy.DiagnosticExport, Glyph.INFO, ButtonStyle.SECONDARY, onExportLog),
             FrameLayout.LayoutParams(
@@ -973,15 +898,6 @@ object Screens {
                 maxOf(ui.dp(42f), ui.rawDp(46f)),
                 Gravity.TOP or Gravity.CENTER,
             ).apply { setMargins(ui.dp(18f), ui.dp(14f), 0, 0) },
-        )
-
-        overlay.addView(
-            UiKit.text(activity, ui, Copy.DiagnosticHint, 11f, 0xE6FFFFFF.toInt()),
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.START,
-            ).apply { setMargins(ui.dp(18f), 0, 0, ui.dp(20f)) },
         )
 
         overlay.addView(

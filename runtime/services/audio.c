@@ -1173,7 +1173,8 @@ static void *renderer_tick(void *arg) {
             if (mono_ns() < r->wav_end_ns) {
                 fwrite(out, 1, frame_bytes, r->wav);
                 r->wav_bytes += frame_bytes;
-                if ((r->elapsed_frames & 255) == 0) { wav_header(r->wav, r->wav_bytes); fflush(r->wav); }
+                wav_header(r->wav, r->wav_bytes);  // en-tête mis à jour régulièrement (taille des données écrites)
+                fflush(r->wav);
             } else if (!r->wav_finalized) {  // the 20 s capture is over: patch the header's size once
                 r->wav_finalized = 1;
                 wav_header(r->wav, r->wav_bytes);
