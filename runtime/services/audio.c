@@ -957,6 +957,112 @@ static uint64_t mono_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
+// ---- audio diagnostics (once a second in the journal): SDL device thread and AAudio counters, queue fill, buffer
+// sizes, frequency and the audren render time. Read from the patched SDL's SDL_GetAudioStreamDiagnostics
+// (android/deps/sdl-aaudio-resume.patch); no buffer size is changed here.
+typedef struct {
+    uint64_t last_ns;
+    Uint64 iter, req, prov, miss, uf;
+    Uint64 aa_cb, aa_req, aa_prov, aa_miss, aa_uf, aa_xr;
+} AudioDiag;
+
+static Uint64 diag_diff(Uint64 now, Uint64 prev) { return now >= prev ? now - prev : now; }
+
+static const char *audio_fmt_name(int fmt) {
+    switch (fmt) {
+    case SDL_AUDIO_U8: return "u8";
+    case SDL_AUDIO_S8: return "s8";
+    case SDL_AUDIO_S16: return "s16";
+    case SDL_AUDIO_S32: return "s32";
+    case SDL_AUDIO_F32: return "f32";
+    default: return "?";
+    }
+}
+
+static void audio_diag_prime(AudioDiag *d, SDL_AudioStream *st) {
+    memset(d, 0, sizeof *d);
+    d->last_ns = mono_ns();
+    SDL_AudioDiagnostics x;
+    if (st && SDL_GetAudioStreamDiagnostics(st, &x)) {
+        d->iter = x.iterations;
+        d->req = x.bytes_requested;
+        d->prov = x.bytes_provided;
+        d->miss = x.bytes_missing;
+        d->uf = x.underflow_events;
+        d->aa_cb = x.aaudio_callbacks;
+        d->aa_req = x.aaudio_frames_requested;
+        d->aa_prov = x.aaudio_frames_provided;
+        d->aa_miss = x.aaudio_frames_missed;
+        d->aa_uf = x.aaudio_underflow_events;
+        d->aa_xr = x.aaudio_xruns;
+    }
+}
+
+static void audio_diag_report(const char *who, SDL_AudioStream *st, int target, AudioDiag *d, const char *extra) {
+    uint64_t now = mono_ns();
+    double dt = now > d->last_ns ? (double)(now - d->last_ns) / 1e9 : 0.0;
+    SDL_AudioDiagnostics x;
+    memset(&x, 0, sizeof x);
+    bool ok = st && SDL_GetAudioStreamDiagnostics(st, &x);
+    int queued = st ? SDL_GetAudioStreamQueued(st) : -1;
+    int avail = st ? SDL_GetAudioStreamAvailable(st) : -1;
+    if (ok) {
+        int framesize = SDL_AUDIO_BYTESIZE((SDL_AudioFormat)x.format) * (x.channels > 0 ? x.channels : 1);
+        if (framesize <= 0) framesize = 1;
+        Uint64 di = diag_diff(x.iterations, d->iter);
+        Uint64 dreq = diag_diff(x.bytes_requested, d->req);
+        Uint64 dprov = diag_diff(x.bytes_provided, d->prov);
+        Uint64 dmiss = diag_diff(x.bytes_missing, d->miss);
+        Uint64 duf = diag_diff(x.underflow_events, d->uf);
+        Uint64 dcb = diag_diff(x.aaudio_callbacks, d->aa_cb);
+        Uint64 daar = diag_diff(x.aaudio_frames_requested, d->aa_req);
+        Uint64 daap = diag_diff(x.aaudio_frames_provided, d->aa_prov);
+        Uint64 daam = diag_diff(x.aaudio_frames_missed, d->aa_miss);
+        Uint64 daauf = diag_diff(x.aaudio_underflow_events, d->aa_uf);
+        Uint64 daxr = diag_diff(x.aaudio_xruns, d->aa_xr);
+        LOG("[%s-diag] dt=%.2fs dev=%dHz/%dch/%s simple_copy=%d buf=%dB work=%dB period=%dfr "
+            "aaudio_cfg[cap=%dfr fr_per_cb=%dfr nbuf=%d mixbuf=%dB] queue=%dB avail=%dB target=%dB "
+            "sdl[it=%llu(+%llu) req=%lluB/%llufr(+%lluB/%llufr) prov=%lluB/%llufr(+%lluB/%llufr) "
+            "miss=%lluB/%llufr(+%lluB/%llufr) underflow=%llu(+%llu)] "
+            "aaudio[cb=%llu(+%llu) req=%llufr(+%llu) prov=%llufr(+%llu) miss=%llufr(+%llu) underflow=%llu(+%llu) "
+            "xruns=%llu(+%llu)] stream[src=%dHz/%dch/%s dst=%dHz/%dch/%s] %s\n",
+            who, dt, x.freq, x.channels, audio_fmt_name(x.format), x.simple_copy ? 1 : 0, x.buffer_size,
+            x.work_buffer_size, x.sample_frames, x.aaudio_buffer_frames, x.aaudio_frames_per_callback,
+            x.aaudio_num_buffers, x.aaudio_mixbuf_bytes, queued, avail, target,
+            (unsigned long long)x.iterations, (unsigned long long)di,
+            (unsigned long long)x.bytes_requested, (unsigned long long)(x.bytes_requested / (Uint64)framesize),
+            (unsigned long long)dreq, (unsigned long long)(dreq / (Uint64)framesize),
+            (unsigned long long)x.bytes_provided, (unsigned long long)(x.bytes_provided / (Uint64)framesize),
+            (unsigned long long)dprov, (unsigned long long)(dprov / (Uint64)framesize),
+            (unsigned long long)x.bytes_missing, (unsigned long long)(x.bytes_missing / (Uint64)framesize),
+            (unsigned long long)dmiss, (unsigned long long)(dmiss / (Uint64)framesize),
+            (unsigned long long)x.underflow_events, (unsigned long long)duf,
+            (unsigned long long)x.aaudio_callbacks, (unsigned long long)dcb,
+            (unsigned long long)x.aaudio_frames_requested, (unsigned long long)daar,
+            (unsigned long long)x.aaudio_frames_provided, (unsigned long long)daap,
+            (unsigned long long)x.aaudio_frames_missed, (unsigned long long)daam,
+            (unsigned long long)x.aaudio_underflow_events, (unsigned long long)daauf,
+            (unsigned long long)x.aaudio_xruns, (unsigned long long)daxr,
+            x.src_freq, x.src_channels, audio_fmt_name(x.src_format), x.dst_freq, x.dst_channels,
+            audio_fmt_name(x.dst_format), extra ? extra : "");
+        d->iter = x.iterations;
+        d->req = x.bytes_requested;
+        d->prov = x.bytes_provided;
+        d->miss = x.bytes_missing;
+        d->uf = x.underflow_events;
+        d->aa_cb = x.aaudio_callbacks;
+        d->aa_req = x.aaudio_frames_requested;
+        d->aa_prov = x.aaudio_frames_provided;
+        d->aa_miss = x.aaudio_frames_missed;
+        d->aa_uf = x.aaudio_underflow_events;
+        d->aa_xr = x.aaudio_xruns;
+    } else {
+        LOG("[%s-diag] dt=%.2fs no SDL audio device diagnostics (queue=%d avail=%d target=%d%s%s)\n", who, dt,
+            queued, avail, target, extra && *extra ? " " : "", extra ? extra : "");
+    }
+    d->last_ns = now;
+}
+
 static void drain_wait(Drain *d, SDL_AudioStream *st, int target, uint64_t period_ns, int added, const volatile bool *quit,
                        const char *who) {
     int q = SDL_GetAudioStreamQueued(st);
@@ -1029,6 +1135,9 @@ static void *renderer_tick(void *arg) {
         }
     }
     Drain drain = {0};
+    AudioDiag diag;
+    audio_diag_prime(&diag, r->stream);
+    uint64_t sec_render_ns = 0, sec_render_max = 0, sec_render_frames = 0, sec_put_frames = 0, sec_put_calls = 0;
     while (!r->quit) {
         if (r->stream) {
             drain_wait(&drain, r->stream, target, (uint64_t)N * 1000000000ull / r->sample_rate, frame_bytes, &r->quit, "audren");
@@ -1041,17 +1150,38 @@ static void *renderer_tick(void *arg) {
         }
         pthread_mutex_lock(&r->lock);
         if (r->state == 0) {
+            uint64_t t0 = mono_ns();
             render_frame(r, out);
+            uint64_t dt = mono_ns() - t0;
+            sec_render_frames++;
+            sec_render_ns += dt;
+            if (dt > sec_render_max) sec_render_max = dt;
             r->elapsed_frames++;
         } else {
             memset(out, 0, frame_bytes);
         }
         pthread_mutex_unlock(&r->lock);
-        if (r->stream) { apply_gain(r->stream); SDL_PutAudioStreamData(r->stream, out, frame_bytes); }
+        if (r->stream) {
+            apply_gain(r->stream);
+            SDL_PutAudioStreamData(r->stream, out, frame_bytes);
+            sec_put_frames += N;
+            sec_put_calls++;
+        }
         if (r->wav && r->state == 0) {
             fwrite(out, 1, frame_bytes, r->wav);
             r->wav_bytes += frame_bytes;
             if ((r->elapsed_frames & 255) == 0) { wav_header(r->wav, r->wav_bytes); fflush(r->wav); }
+        }
+        if (mono_ns() - diag.last_ns >= 1000000000ull) {
+            char extra[256];
+            snprintf(extra, sizeof extra,
+                     "audren[render=%llufr avg=%.1fus max=%.1fus put=%llufr(%llucalls) drain_stalls=%u elapsed=%llu]",
+                     (unsigned long long)sec_render_frames,
+                     sec_render_frames ? (double)sec_render_ns / (double)sec_render_frames / 1000.0 : 0.0,
+                     (double)sec_render_max / 1000.0, (unsigned long long)sec_put_frames,
+                     (unsigned long long)sec_put_calls, drain.n, (unsigned long long)r->elapsed_frames);
+            audio_diag_report("audren", r->stream, target, &diag, extra);
+            sec_render_ns = sec_render_max = sec_render_frames = sec_put_frames = sec_put_calls = 0;
         }
         pthread_mutex_lock(&g_klock);
         kernel_signal(r->event);
@@ -1584,16 +1714,28 @@ static void *audout_thread(void *arg) {
         target = 2 * dev_frames * 2 * (int)ch;  // bytes of s16 at the source rate (close enough at 48 kHz)
     }
     Drain drain = {0};
+    AudioDiag diag;
+    audio_diag_prime(&diag, a->stream);
+    uint64_t sec_put_frames = 0, sec_put_calls = 0;
     while (!a->quit) {
         pthread_mutex_lock(&a->lock);
         uint64_t size = 0, tag = 0, data = 0;
         if (a->state == 0 && a->queued) { size = a->sizes[0]; tag = a->tags[0]; data = a->datas[0]; }
         pthread_mutex_unlock(&a->lock);
-        if (!size) { struct timespec ts = {0, 1000000}; nanosleep(&ts, NULL); continue; }
+        if (!size) {
+            struct timespec ts = {0, 1000000};
+            nanosleep(&ts, NULL);
+            if (a->stream && mono_ns() - diag.last_ns >= 1000000000ull) audio_diag_prime(&diag, a->stream);
+            continue;
+        }
         uint64_t frames = size / (2 * ch);
         if (a->stream) {
             apply_gain(a->stream);
-            if (data) SDL_PutAudioStreamData(a->stream, (const void *)(uintptr_t)data, (int)size);
+            if (data) {
+                SDL_PutAudioStreamData(a->stream, (const void *)(uintptr_t)data, (int)size);
+                sec_put_frames += frames;
+                sec_put_calls++;
+            }
             drain_wait(&drain, a->stream, target + 1, frames * 1000000000ull / (a->rate ? a->rate : 48000), data ? (int)size : 0,
                        &a->quit, "audout");
         } else {
@@ -1602,6 +1744,13 @@ static void *audout_thread(void *arg) {
             nanosleep(&ts, NULL);
         }
         if (a->wav && data) { fwrite((const void *)(uintptr_t)data, 1, size, a->wav); a->wav_bytes += (uint32_t)size; }
+        if (a->stream && mono_ns() - diag.last_ns >= 1000000000ull) {
+            char extra[256];
+            snprintf(extra, sizeof extra, "audout[put=%llufr(%llucalls) drain_stalls=%u rate=%uHz ch=%u]",
+                     (unsigned long long)sec_put_frames, (unsigned long long)sec_put_calls, drain.n, a->rate, ch);
+            audio_diag_report("audout", a->stream, target + 1, &diag, extra);
+            sec_put_frames = sec_put_calls = 0;
+        }
         pthread_mutex_lock(&a->lock);
         if (a->queued && a->tags[0] == tag) {
             if (a->released_n < 64) a->released[a->released_n++] = a->tags[0];

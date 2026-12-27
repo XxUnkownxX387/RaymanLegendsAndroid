@@ -30,6 +30,7 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import java.io.File
 import com.raylegends.beta.ui.ArtworkBackdropView
 import com.raylegends.beta.ui.BuildView
 import com.raylegends.beta.ui.Palette
@@ -270,6 +271,41 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         )
     }
 
+    private fun diagnosticLogPaths(): List<File> {
+        val bases = mutableListOf<File?>()
+        bases.add(getExternalFilesDir(null))
+        bases.add(filesDir)
+        val names = listOf("raylegends.log", "raylegends-previous.log")
+        val versions = listOf("v160", "v182", "v190")
+        val paths = mutableListOf<File>()
+        for (base in bases) {
+            if (base == null) continue
+            for (name in names) paths.add(File(base, name))
+            for (version in versions) {
+                val dir = File(base, version)
+                if (dir.isDirectory) {
+                    for (name in names) paths.add(File(dir, name))
+                }
+            }
+        }
+        return paths.filter { it.isFile }
+    }
+
+    private fun copyDiagnosticLog() {
+        val paths = diagnosticLogPaths()
+        val parts = paths.mapNotNull { path ->
+            runCatching { path.readText() }.getOrNull()
+        }
+        val text = parts.joinToString("\n")
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        if (clipboard != null) {
+            clipboard.setPrimaryClip(ClipData.newPlainText("Journal runtime", text.ifEmpty { "Journal runtime vide." }))
+            Toast.makeText(this, "Journal copié dans le presse-papiers.", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "Presse-papiers indisponible.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun copyBuildLog() {
         val text = BuildService.logText(this).ifEmpty { "Journal de construction vide." }
         val clipboard = getSystemService(ClipboardManager::class.java)
@@ -376,7 +412,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             ),
         )
         frame.addView(
-            Screens.diagnosticOverlay(this, ui, ::goBack),
+            Screens.diagnosticOverlay(this, ui, ::goBack, ::copyDiagnosticLog),
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT,

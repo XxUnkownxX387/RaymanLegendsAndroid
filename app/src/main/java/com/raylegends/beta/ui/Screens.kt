@@ -92,6 +92,8 @@ object Copy {
     const val DiagnosticBadge = "DIAGNOSTIC VULKAN · #FF7A1A"
     const val DiagnosticHint = "Rendu natif de validation — aucune logique de jeu."
     const val DiagnosticExit = "Quitter le diagnostic"
+    const val DiagnosticLog = "Copier le journal"
+    const val DiagnosticLogHint = "raylegends.log / raylegends-previous.log"
 
     const val BuildTitle = "Construction du code du jeu"
     const val BuildSubtitle =
@@ -915,7 +917,7 @@ object Screens {
 
     // --------------------------------------------------------------- Diagnostic
 
-    fun diagnosticOverlay(activity: Activity, ui: Ui, onBack: () -> Unit): View {
+    fun diagnosticOverlay(activity: Activity, ui: Ui, onBack: () -> Unit, onCopyLog: () -> Unit): View {
         val overlay = FrameLayout(activity)
 
         val badge = LinearLayout(activity).apply {
@@ -946,6 +948,40 @@ object Screens {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.START,
             ).apply { setMargins(ui.dp(18f), ui.dp(14f), 0, 0) },
+        )
+
+        val logScroll = ScrollView(activity)
+        val logPanel = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        logPanel.addView(
+            UiKit.text(activity, ui, Copy.DiagnosticLogHint, 10f, Palette.TextSecondary),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        logPanel.addView(
+            GlowButton(activity, Copy.DiagnosticLog, Glyph.INFO, ButtonStyle.SECONDARY, onCopyLog),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                maxOf(ui.dp(42f), ui.rawDp(46f)),
+            ).apply { topMargin = ui.dp(10f) },
+        )
+        logScroll.addView(
+            logPanel,
+            LinearLayout.LayoutParams(
+                ui.dp(420f),
+                ui.dp(110f),
+                Gravity.TOP or Gravity.CENTER,
+            ).apply { setMargins(ui.dp(18f), ui.dp(14f), ui.dp(14f), 0) },
+        )
+        overlay.addView(
+            logScroll,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { gravity = Gravity.TOP or Gravity.CENTER },
         )
 
         overlay.addView(

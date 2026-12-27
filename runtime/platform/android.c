@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
@@ -46,28 +47,40 @@
 
 uint64_t g_guest_lo;  // the window's start (rt.h GUEST_LO), set by plat_reserve_guest before main()
 
-// ---- the log in a file as well (Settings > Prelaunch > Driver compatibility, to send with a report; from
-// LASRecompAndroid): raylegends-log.txt in the folder the player picked (GameActivity.openLog, the run
-// before's kept beside it), else <data root>/raylegends.log (Android lets only adb read there). The first lines (before
-// the setting is read, or a later switch on) wait in a buffer, so the file starts with the driver's and the GPU's lines.
+// ---- the log in a file as well (Settings > Diagnostics reads it, no ADB needed; the crash section is appended
+// directly). <data root>/raylegends.log is opened for every run by plat_log_start() whatever the settings (the
+// previous run's kept as raylegends-previous.log), so the journal always exists. The folder the player picked
+// (GameActivity.openLog; Settings > Prelaunch > Driver compatibility) gets a second file raylegends-log.txt with
+// this run's lines too, closed and reopened every LOG_SYNC_S seconds after lines went in, when the app goes to the
+// background (nativeLogSync), and before a crash's message or a quit: some document providers write the file out
+// only when it is closed (#634: HarmonyOS's Android layer left raylegends-log.txt at 0 KB). Lines logged while it is
+// reopened - or while a refused reopen waits for the next try - go to g_gap.
 static pthread_mutex_t g_logf_lock = PTHREAD_MUTEX_INITIALIZER;
-static FILE *g_logf;
-static bool g_logf_in_folder;               // g_logf is in the picked folder (else the data root)
-static bool g_folder_started, g_root_started;  // this run's file was made there (a later switch on appends)
-static char g_early[64 << 10];
+static FILE *g_rootf;                       // permanent <data root>/raylegends.log
+static bool g_root_started;                 // this run's root file was made (the previous one rotated)
+static char g_log_root_path[1100];          // its path, cached for the crash writer (async-signal use)
+static _Atomic bool g_log_path_ready;
+static FILE *g_logf;                        // the picked folder's file (NULL: none)
+static bool g_folder_started, g_logf_in_folder;  // this run's folder file was made / the folder is active
+static char g_early[64 << 10];              // lines before the root file was opened
 static size_t g_early_n;
-// The picked folder's file is closed and opened again (append) every LOG_SYNC_S seconds after lines went in, when the
-// app goes to the background (nativeLogSync), and before a crash's message or a quit: some document providers write the
-// file out only when it is closed (#634: HarmonyOS's Android layer left raylegends-log.txt at 0 KB). Lines logged while
-// it is reopened - or while a refused reopen waits for the next try - go to g_gap.
 #define LOG_SYNC_S 10
 static bool g_logf_want;                     // the setting (android_log_file), applied after a reopen in progress
 static bool g_logf_dirty;                    // lines went into the picked folder's file since it was opened
 static bool g_logf_reopening, g_logf_retry;  // a reopen in progress / the last one refused: lines go to g_gap
-static int g_logf_fails;                     // reopens refused in a row (3: the data root's file instead)
+static int g_logf_fails;                     // reopens refused in a row (3: stop trying, the root file has all)
 static char g_gap[32 << 10];
 static size_t g_gap_n;
 static unsigned g_gap_dropped;
+
+// The last 200 lines, already timestamped, for a crash's section. Published without the lock: a crash may interrupt
+// a thread holding g_logf_lock.
+#define CRASH_RING 200
+#define CRASH_LINE 512
+static char g_crash_ring[CRASH_RING][CRASH_LINE];
+static uint32_t g_crash_ring_gen[CRASH_RING];  // line index + 1 of the slot's content
+static _Atomic uint32_t g_crash_ring_count;
+static _Atomic int g_crash_written;            // one crash section per process
 
 static void log_keep(char *buf, size_t cap, size_t *n, const char *stamp, size_t sn, const char *line, size_t ln) {
     if (*n + sn + ln + 1 > cap) return;
@@ -75,6 +88,19 @@ static void log_keep(char *buf, size_t cap, size_t *n, const char *stamp, size_t
     memcpy(buf + *n + sn, line, ln);
     *n += sn + ln;
     buf[(*n)++] = '\n';
+}
+
+static void crash_ring_push(const char *stamp, size_t sn, const char *line, size_t ln) {  // (g_logf_lock held)
+    uint32_t n = atomic_load_explicit(&g_crash_ring_count, memory_order_relaxed);
+    uint32_t slot = n % CRASH_RING;
+    size_t cap = CRASH_LINE - 1;
+    if (sn > cap) sn = cap;
+    if (ln > cap - sn) ln = cap - sn;
+    memcpy(g_crash_ring[slot], stamp, sn);
+    memcpy(g_crash_ring[slot] + sn, line, ln);
+    g_crash_ring[slot][sn + ln] = 0;
+    __atomic_store_n(&g_crash_ring_gen[slot], n + 1, __ATOMIC_RELEASE);
+    atomic_store_explicit(&g_crash_ring_count, n + 1, memory_order_release);
 }
 
 static void log_file_line(const char *line) {
@@ -86,6 +112,13 @@ static void log_file_line(const char *line) {
     int sn = snprintf(stamp, sizeof stamp, "%02d:%02d:%02d.%03ld ", tm.tm_hour, tm.tm_min, tm.tm_sec, ts.tv_nsec / 1000000);
     size_t ln = strlen(line);
     pthread_mutex_lock(&g_logf_lock);
+    crash_ring_push(stamp, (size_t)sn, line, ln);
+    if (!g_rootf && !g_root_started)
+        log_keep(g_early, sizeof g_early, &g_early_n, stamp, (size_t)sn, line, ln);
+    if (g_rootf) {
+        fprintf(g_rootf, "%s%s\n", stamp, line);
+        fflush(g_rootf);
+    }
     if (g_logf) {
         fprintf(g_logf, "%s%s\n", stamp, line);
         fflush(g_logf);
@@ -94,8 +127,6 @@ static void log_file_line(const char *line) {
         size_t before = g_gap_n;
         log_keep(g_gap, sizeof g_gap, &g_gap_n, stamp, (size_t)sn, line, ln);
         if (g_gap_n == before) g_gap_dropped++;
-    } else if (!g_folder_started && !g_root_started) {
-        log_keep(g_early, sizeof g_early, &g_early_n, stamp, (size_t)sn, line, ln);
     }
     pthread_mutex_unlock(&g_logf_lock);
 }
@@ -204,10 +235,22 @@ static void picked_folder_close(FILE *f) {
     log_java("closeLog", "()V", false);
 }
 
-// This run's log so far into a new file: the data root's file when there is one (the folder was picked later), else
-// the lines kept from the start
-static void log_file_begin(FILE *f, const char *root_file) {
-    FILE *src = g_root_started ? fopen(root_file, "r") : NULL;
+// The data root (after rt_paths_init; before it, the environment the activity sets).
+static bool root_log_dir(char *out, size_t n) {
+    const char *root = rt_data_root();
+    if (!root || !*root) {
+        root = getenv("LARECOMP_DATA_ROOT");
+        if (!root || !*root) root = getenv("LARECOMP_INTERNAL_DIR");
+    }
+    if (!root || !*root) return false;
+    return (size_t)snprintf(out, n, "%s", root) < n;
+}
+
+// This run's log so far into a new folder file: the root file when there is one (the folder was picked later), else
+// the lines kept from the start (g_logf_lock held)
+static void log_file_begin(FILE *f) {
+    if (g_rootf) fflush(g_rootf);
+    FILE *src = g_root_started && g_log_root_path[0] ? fopen(g_log_root_path, "r") : NULL;
     if (src) {
         char b[16384];
         for (size_t n; (n = fread(b, 1, sizeof b, src)) > 0;) fwrite(b, 1, n, f);
@@ -218,16 +261,33 @@ static void log_file_begin(FILE *f, const char *root_file) {
     fflush(f);
 }
 
-// The data root's file (<data root>/raylegends.log, the run before's kept as raylegends-previous.log), for this run
+// The permanent file (<data root>/raylegends.log; the run before's kept as raylegends-previous.log), for this run
 static FILE *root_log_open(bool begin) {
-    char root[1100], root_prev[1100];
-    snprintf(root, sizeof root, "%s/raylegends.log", rt_data_root());
-    snprintf(root_prev, sizeof root_prev, "%s/raylegends-previous.log", rt_data_root());
+    char dir[1024], root[1100], root_prev[1100];
+    if (!root_log_dir(dir, sizeof dir)) return NULL;
+    snprintf(root, sizeof root, "%s/raylegends.log", dir);
+    snprintf(root_prev, sizeof root_prev, "%s/raylegends-previous.log", dir);
+    if (!atomic_load_explicit(&g_log_path_ready, memory_order_acquire)) {
+        snprintf(g_log_root_path, sizeof g_log_root_path, "%s", root);
+        atomic_store_explicit(&g_log_path_ready, true, memory_order_release);
+    }
     if (!g_root_started) rename(root, root_prev);  // (a crash's log survives the next start)
     FILE *f = fopen(root, g_root_started ? "a" : "w");
-    if (f && begin && !g_root_started) log_file_begin(f, root);
-    g_root_started |= f != NULL;
+    if (f && begin && !g_root_started && g_early_n) {
+        fwrite(g_early, 1, g_early_n, f);
+        fflush(f);
+        g_early_n = 0;
+    }
+    if (f) g_root_started = true;
     return f;
+}
+
+// Opens the permanent journal for this run. Called by main() right after rt_paths_init(), whatever the settings:
+// the Diagnostics screen always has a file to show (and the crash writer a path to append to).
+void plat_log_start(void) {
+    pthread_mutex_lock(&g_logf_lock);
+    if (!g_rootf) g_rootf = root_log_open(true);
+    pthread_mutex_unlock(&g_logf_lock);
 }
 
 static void gap_flush(FILE *f) {  // (g_logf_lock held)
@@ -265,13 +325,13 @@ static void log_file_sync(bool try_lock) {
         g_logf_retry = false, g_logf_fails = 0;
     } else if (++g_logf_fails < 3) {
         g_logf_retry = true;  // (again at the next tick; the lines wait)
-    } else {  // (the folder went away, or the provider keeps refusing: the rest of the run in the data root's file)
+    } else {  // (the folder went away, or the provider keeps refusing: the permanent root file already has every line)
         g_logf_in_folder = g_logf_retry = false;
-        g_logf = root_log_open(false);
-        if (g_logf) {
-            fprintf(g_logf, "(the picked folder's raylegends-log.txt couldn't be opened again: the rest of the log is here)\n");
-            gap_flush(g_logf);
+        if (g_rootf) {
+            fprintf(g_rootf, "(the picked folder's raylegends-log.txt couldn't be opened again: the rest of the log is here)\n");
+            fflush(g_rootf);
         }
+        g_gap_n = 0, g_gap_dropped = 0;
     }
     pthread_mutex_unlock(&g_logf_lock);
 }
@@ -321,32 +381,26 @@ static void log_file_final(bool crash) {
 }
 
 void android_log_file(bool on) {
-    char root[1100];
-    snprintf(root, sizeof root, "%s/raylegends.log", rt_data_root());
     pthread_mutex_lock(&g_logf_lock);
     g_logf_want = on;
     if (g_logf_reopening) {  // (log_file_sync applies g_logf_want when it's done)
-    } else if (!on) {
-        if (g_logf && g_logf_in_folder) picked_folder_close(g_logf);
-        else if (g_logf) fclose(g_logf);
+    } else if (!on) {  // (the permanent root journal stays open: only the picked folder's file closes)
+        if (g_logf) picked_folder_close(g_logf);
         g_logf = NULL;
         g_logf_in_folder = g_logf_retry = false;
         g_gap_n = 0, g_gap_dropped = 0;
-    } else if (!g_logf || !g_logf_in_folder) {  // (a folder picked while the data root's file is open: it moves)
+    } else if ((!g_logf || !g_logf_in_folder) && !g_logf_retry) {
         if (g_logf) fflush(g_logf);
         FILE *f = picked_folder_log(!g_folder_started);
         if (f) {
-            if (!g_folder_started) log_file_begin(f, root);
-            if (g_logf) fclose(g_logf);
+            if (!g_folder_started) log_file_begin(f);
+            if (g_logf) picked_folder_close(g_logf);
             g_logf = f;
             g_logf_in_folder = g_folder_started = true;
             g_logf_retry = false, g_logf_fails = 0;
             if (g_gap_n) gap_flush(f);
             static pthread_once_t once = PTHREAD_ONCE_INIT;
             pthread_once(&once, log_sync_start);
-        } else if (!g_logf && !g_logf_retry) {
-            g_logf = root_log_open(true);
-            g_logf_in_folder = false;
         }
     }
     pthread_mutex_unlock(&g_logf_lock);
@@ -852,11 +906,18 @@ static bool driver_error_dialog(const char *text) {
     return shown;
 }
 
+// The crash/FATAL section appended to the permanent journal (defined with the backtrace helpers below).
+static void crash_write_section(const char *kind, int sig, int code, uint64_t fa,
+                                uint64_t pc, uint64_t lr, uint64_t sp, uint64_t fp, const char *reason);
+
 void plat_fatal_notice(void) {
     extern void vk_pass_ring_dump(void);
     vk_pass_ring_dump();  // (the crashing thread's last passes, where kept: vulkan/rpcompat.c)
     fflush(stderr);
     log_file_final(true);
+    // (after log_file_final's sleep: the log thread has passed on the last lines into the ring)
+    crash_write_section("FATAL", 0, 0, 0, 0, 0, 0, 0,
+                        fatal_message[0] ? fatal_message : "The runtime encountered a fatal error.");
     char message[1400];
     snprintf(message, sizeof message, "RaymanLegendsAndroid stopped because of an error.\n\n%s\n\n"
              "Please include a screenshot of this message and your app/driver version in your bug report.\n"
@@ -875,25 +936,156 @@ static _Unwind_Reason_Code trace_step(struct _Unwind_Context *ctx, void *arg) {
     return t->n < t->max ? _URC_NO_REASON : _URC_END_OF_STACK;
 }
 
+static int capture_backtrace(void **bt, int max) {
+    Trace t = {bt, 0, max};
+    _Unwind_Backtrace(trace_step, &t);
+    return t.n;
+}
+
+// One frame of the host backtrace, as text: "#i pc symbol+off (module+off)". Shared by stderr and the crash
+// section appended to the journal.
+static int format_frame(char *out, size_t cap, int i, uint64_t pc, void *self_base) {
+    uint64_t off = 0;
+    Dl_info di = {0};
+    if (!dladdr((void *)(uintptr_t)pc, &di)) di.dli_fname = NULL;
+    bool ours = di.dli_fbase && di.dli_fbase == self_base;
+    const char *s = plat_symbol(pc, &off);
+    if (!s && ours) s = rt_host_fn_name(pc, &off);
+    const char *mod = di.dli_fname ? (strrchr(di.dli_fname, '/') ? strrchr(di.dli_fname, '/') + 1 : di.dli_fname) : "?";
+    uint64_t moff = pc - (uint64_t)(uintptr_t)di.dli_fbase;
+    if (s) return snprintf(out, cap, "  #%-2d %016llx %s+%llx (%s+%llx)\n", i, (unsigned long long)pc, s,
+                           (unsigned long long)off, mod, (unsigned long long)moff);
+    return snprintf(out, cap, "  #%-2d %016llx %s+%llx\n", i, (unsigned long long)pc, mod, (unsigned long long)moff);
+}
+
 void plat_print_backtrace(void) {
     void *bt[64];
-    Trace t = {bt, 0, 64};
-    _Unwind_Backtrace(trace_step, &t);
+    int n = capture_backtrace(bt, 64);
     Dl_info self = {0};
     dladdr((void *)plat_print_backtrace, &self);
-    for (int i = 0; i < t.n; i++) {
-        uint64_t pc = (uint64_t)(uintptr_t)bt[i], off = 0;
-        Dl_info di = {0};
-        if (!dladdr(bt[i], &di)) di.dli_fname = NULL;
-        bool ours = di.dli_fbase && di.dli_fbase == self.dli_fbase;
-        const char *s = plat_symbol(pc, &off);
-        if (!s && ours) s = rt_host_fn_name(pc, &off);
-        const char *mod = di.dli_fname ? (strrchr(di.dli_fname, '/') ? strrchr(di.dli_fname, '/') + 1 : di.dli_fname) : "?";
-        uint64_t moff = pc - (uint64_t)(uintptr_t)di.dli_fbase;
-        if (s) fprintf(stderr, "  #%-2d %016llx %s+%llx (%s+%llx)\n", i, (unsigned long long)pc, s, (unsigned long long)off,
-                       mod, (unsigned long long)moff);
-        else fprintf(stderr, "  #%-2d %016llx %s+%llx\n", i, (unsigned long long)pc, mod, (unsigned long long)moff);
+    char line[400];
+    for (int i = 0; i < n; i++) {
+        format_frame(line, sizeof line, i, (uint64_t)(uintptr_t)bt[i], self.dli_fbase);
+        fputs(line, stderr);
     }
+}
+
+// ---- crash section written straight into the permanent journal with open()/write(), without the log_pump thread
+// (the process may be dying at once). A crash handler can interrupt a thread holding g_logf_lock, so nothing here
+// takes it: the path and the ring buffer are read lock-free.
+static void fd_put(int fd, const char *s) {
+    if (!s) return;
+    size_t n = strlen(s);
+    while (n) {
+        ssize_t w = write(fd, s, n);
+        if (w < 0) { if (errno == EINTR) continue; break; }
+        if (!w) break;
+        s += w, n -= (size_t)w;
+    }
+}
+
+static void fd_printf(int fd, const char *fmt, ...) {
+    char b[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    size_t len = (size_t)n < sizeof b ? (size_t)n : sizeof b - 1;
+    while (len) {
+        ssize_t w = write(fd, b, len);
+        if (w < 0) { if (errno == EINTR) continue; break; }
+        if (!w) break;
+        memmove(b, b + w, len - (size_t)w);
+        len -= (size_t)w;
+    }
+}
+
+static const char *crash_sig_name(int sig) {
+    switch (sig) {
+    case SIGSEGV: return "SIGSEGV";
+    case SIGBUS: return "SIGBUS";
+    case SIGILL: return "SIGILL";
+    case SIGFPE: return "SIGFPE";
+    case SIGABRT: return "SIGABRT";
+    case SIGTRAP: return "SIGTRAP";
+    case SIGSYS: return "SIGSYS";
+    default: return "signal";
+    }
+}
+
+static int crash_log_open(void) {
+    char path[1100];
+    int fd = -1;
+    if (atomic_load_explicit(&g_log_path_ready, memory_order_acquire) && g_log_root_path[0]) {
+        fd = open(g_log_root_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+        if (fd >= 0) return fd;
+    }
+    const char *roots[3] = {rt_data_root(), getenv("LARECOMP_DATA_ROOT"), getenv("LARECOMP_INTERNAL_DIR")};
+    for (int i = 0; i < 3; i++) {
+        if (!roots[i] || !*roots[i]) continue;
+        if ((size_t)snprintf(path, sizeof path, "%s/raylegends.log", roots[i]) >= sizeof path) continue;
+        fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+        if (fd >= 0) return fd;
+    }
+    return -1;
+}
+
+static void crash_write_section(const char *kind, int sig, int code, uint64_t fa, uint64_t pc, uint64_t lr,
+                                uint64_t sp, uint64_t fp, const char *reason) {
+    if (atomic_exchange(&g_crash_written, 1)) return;  // (one section per process)
+    int fd = crash_log_open();
+    if (fd < 0) return;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    struct tm tm;
+    localtime_r(&ts.tv_sec, &tm);
+    char tname[32] = "";
+    prctl(PR_GET_NAME, tname, 0, 0, 0);
+    pid_t pid = getpid();
+    long tid = syscall(SYS_gettid);
+
+    fd_printf(fd, "\n===== %s =====\n", kind);
+    fd_printf(fd, "time: %04d-%02d-%02d %02d:%02d:%02d.%03ld\n", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+              tm.tm_hour, tm.tm_min, tm.tm_sec, ts.tv_nsec / 1000000);
+    if (sig) {
+        fd_printf(fd, "signal: %d (%s), si_code %d, fault addr %#llx\n", sig, crash_sig_name(sig), code,
+                  (unsigned long long)fa);
+    }
+    if (reason && *reason) {
+        fd_printf(fd, "reason: %s", reason);
+        size_t rn = strlen(reason);
+        if (!rn || reason[rn - 1] != '\n') fd_put(fd, "\n");
+    }
+    fd_printf(fd, "thread: %s tid=%ld pid=%d\n", tname[0] ? tname : "?", tid, (int)pid);
+    if (sig || pc || lr || sp || fp)
+        fd_printf(fd, "context: pc=%#llx lr=%#llx sp=%#llx fp=%#llx\n", (unsigned long long)pc,
+                  (unsigned long long)lr, (unsigned long long)sp, (unsigned long long)fp);
+    fd_put(fd, "stack trace:\n");
+    void *bt[64];
+    int n = capture_backtrace(bt, 64);
+    Dl_info self = {0};
+    dladdr((void *)crash_write_section, &self);
+    char line[400];
+    for (int i = 0; i < n; i++) {
+        format_frame(line, sizeof line, i, (uint64_t)(uintptr_t)bt[i], self.dli_fbase);
+        fd_put(fd, line);
+    }
+    fd_put(fd, "last log lines:\n");
+    uint32_t total = atomic_load_explicit(&g_crash_ring_count, memory_order_acquire);
+    uint32_t start = total > CRASH_RING ? total - CRASH_RING : 0;
+    for (uint32_t k = start; k < total; k++) {
+        uint32_t slot = k % CRASH_RING;
+        if (__atomic_load_n(&g_crash_ring_gen[slot], __ATOMIC_ACQUIRE) != k + 1) continue;
+        char text[CRASH_LINE];
+        memcpy(text, g_crash_ring[slot], CRASH_LINE);
+        text[CRASH_LINE - 1] = 0;
+        fd_put(fd, text);
+        fd_put(fd, "\n");
+    }
+    fd_printf(fd, "===== END %s =====\n", kind);
+    fsync(fd);
+    close(fd);
 }
 
 // The game's code reading the null page (an address under 64 KB): the load answers zero and the code goes on. The game
@@ -986,6 +1178,8 @@ static void crash_handler(int sig, siginfo_t *si, void *ctx) {
                 si->si_code == SEGV_ACCERR ? "no access" : si->si_code == SEGV_MAPERR ? "not mapped" : "other", g_fault_wnr,
                 st, (unsigned long long)odd);
     }
+    // The native crash section reaches the journal before any slow report work (and without the log thread).
+    crash_write_section("CRASH", sig, si->si_code, fa, pc, lr, uc->uc_mcontext.sp, uc->uc_mcontext.regs[29], NULL);
     char what[32];
     snprintf(what, sizeof what, "signal %d", sig);
     if (pc >= GUEST_LO && pc < GUEST_HI) {  // (the game's own code on the CPU: its registers are the signal's, not the Cpu's)

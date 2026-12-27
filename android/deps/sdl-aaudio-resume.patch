@@ -1,6 +1,47 @@
 --- a/src/audio/aaudio/SDL_aaudio.c
 +++ b/src/audio/aaudio/SDL_aaudio.c
-@@ -524,6 +524,9 @@
+@@ -138,6 +138,15 @@
+         size_t end = (offset + size) % hidden->mixbuf_bytes;
+         SDL_assert(size <= hidden->mixbuf_bytes);
+ 
++        // Runtime diagnostics (SDL_GetAudioStreamDiagnostics; RaymanLegendsAndroid addition)
++        SDL_AddAtomicInt(&device->diag_aaudio_callbacks, 1);
++        if (numFrames > 0) SDL_AddAtomicInt(&device->diag_aaudio_frames_requested, (int)numFrames);
++        SDL_AddAtomicInt(&device->diag_aaudio_frames_provided, (int)(size / framesize));
++        if (size < callback_bytes) {
++            SDL_AddAtomicInt(&device->diag_aaudio_frames_missed, (int)((callback_bytes - size) / framesize));
++            SDL_AddAtomicInt(&device->diag_aaudio_underflow_events, 1);
++        }
++
+ //LOGI("Playing %zu frames, %zu available, %zu max (%zu written, %zu read)", callback_bytes / framesize, available_bytes / framesize, hidden->mixbuf_bytes / framesize, hidden->processed_bytes / framesize, hidden->callback_bytes / framesize);
+ 
+         SDL_MemoryBarrierAcquire();
+@@ -240,6 +249,10 @@
+     } else {
+         SDL_MemoryBarrierRelease();
+         hidden->processed_bytes += buflen;
++    }
++    if (hidden->stream && ctx.AAudioStream_getXRunCount) {
++        int32_t xruns = ctx.AAudioStream_getXRunCount(hidden->stream);
++        if (xruns >= 0) SDL_SetAtomicInt(&device->diag_aaudio_xruns, (int)xruns);
+     }
+     return true;
+ }
+@@ -415,6 +428,13 @@
+     // Two buffers can be in the process of being filled while the third is being read
+     hidden->num_buffers = 3;
+     hidden->mixbuf_bytes = (hidden->num_buffers * device->buffer_size);
++
++    // Runtime diagnostics (SDL_GetAudioStreamDiagnostics; RaymanLegendsAndroid addition)
++    device->diag_aaudio_frames_per_callback = device->sample_frames;
++    device->diag_aaudio_buffer_frames = (int)ctx.AAudioStream_getBufferCapacityInFrames(hidden->stream);
++    device->diag_aaudio_num_buffers = hidden->num_buffers;
++    device->diag_aaudio_mixbuf_bytes = (int)hidden->mixbuf_bytes;
++
+     hidden->mixbuf = (Uint8 *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), hidden->mixbuf_bytes);
+     if (!hidden->mixbuf) {
+         return false;
+@@ -524,6 +544,9 @@
              if (res != AAUDIO_OK) {
                  LOGI("SDL Failed AAudioStream_requestStart %d", res);
                  SDL_SetError("%s : %s", SDL_FUNCTION, ctx.AAudio_convertResultToText(res));
@@ -10,3 +51,265 @@
              }
          }
      }
+--- a/src/audio/aaudio/SDL_aaudiofuncs.h
++++ b/src/audio/aaudio/SDL_aaudiofuncs.h
+@@ -63,7 +63,7 @@
+ SDL_PROC_UNUSED(int32_t, AAudioStream_getFramesPerBurst, (AAudioStream * stream))
+ SDL_PROC(int32_t, AAudioStream_getBufferCapacityInFrames, (AAudioStream * stream))
+ SDL_PROC(int32_t, AAudioStream_getFramesPerDataCallback, (AAudioStream * stream))
+-SDL_PROC_UNUSED(int32_t, AAudioStream_getXRunCount, (AAudioStream * stream))
++SDL_PROC_OPTIONAL(int32_t, AAudioStream_getXRunCount, (AAudioStream * stream))
+ SDL_PROC(int32_t, AAudioStream_getSampleRate, (AAudioStream * stream))
+ SDL_PROC(int32_t, AAudioStream_getChannelCount, (AAudioStream * stream))
+ SDL_PROC_UNUSED(int32_t, AAudioStream_getSamplesPerFrame, (AAudioStream * stream))
+--- a/src/audio/SDL_audio.c
++++ b/src/audio/SDL_audio.c
+@@ -1206,6 +1206,8 @@
+         SDL_assert(buffer_size <= device->buffer_size);  // you can ask for less, but not more.
+         SDL_assert(AudioDeviceCanUseSimpleCopy(device) == device->simple_copy);  // make sure this hasn't gotten out of sync.
+ 
++        device->diag_iterations++;
++
+         // can we do a basic copy without silencing/mixing the buffer? This is an extremely likely scenario, so we special-case it.
+         if (device->simple_copy) {
+             SDL_LogicalAudioDevice *logdev = device->logical_devices;
+@@ -1215,7 +1217,17 @@
+             SDL_assert(SDL_AudioSpecsEqual(&stream->dst_spec, &device->spec, NULL, NULL));
+             SDL_assert(stream->src_spec.format != SDL_AUDIO_UNKNOWN);
+ 
+-            const int br = SDL_GetAtomicInt(&logdev->paused) ? 0 : SDL_GetAudioStreamDataAdjustGain(stream, device_buffer, buffer_size, logdev->gain);
++            const bool paused = SDL_GetAtomicInt(&logdev->paused) != 0;
++            const int br = paused ? 0 : SDL_GetAudioStreamDataAdjustGain(stream, device_buffer, buffer_size, logdev->gain);
++            if (!paused) {  // (paused devices don't count as underflows)
++                const Uint64 provided = (br > 0) ? (Uint64)br : 0;
++                device->diag_bytes_requested += (Uint64)buffer_size;
++                device->diag_bytes_provided += provided;
++                if (br < buffer_size) {
++                    device->diag_bytes_missing += (Uint64)buffer_size - provided;
++                    device->diag_underflow_events++;
++                }
++            }
+             if (br < 0) {  // Probably OOM. Kill the audio device; the whole thing is likely dying soon anyhow.
+                 failed = true;
+                 SDL_memset(device_buffer, device->silence_value, buffer_size);  // just supply silence to the device before we die.
+@@ -1253,6 +1265,8 @@
+                     SDL_memset(mix_buffer, '\0', work_buffer_size);  // start with silence.
+                 }
+ 
++                bool mix_any_stream = false;
++                int mix_min_provided = -1;
+                 for (SDL_AudioStream *stream = logdev->bound_streams; stream; stream = stream->next_binding) {
+                     // We should have updated this elsewhere if the format changed!
+                     SDL_assert(SDL_AudioSpecsEqual(&stream->dst_spec, &outspec, NULL, NULL));
+@@ -1264,6 +1278,9 @@
+                        (we _do_ lock the stream during binding/unbinding to make sure that two threads can't try to bind
+                        the same stream to different devices at the same time, though.) */
+                     const int br = SDL_GetAudioStreamDataAdjustGain(stream, device->work_buffer, work_buffer_size, logdev->gain);
++                    mix_any_stream = true;
++                    const int got = (br > 0) ? br : 0;
++                    mix_min_provided = (mix_min_provided < 0) ? got : SDL_min(mix_min_provided, got);
+                     if (br < 0) {  // Probably OOM. Kill the audio device; the whole thing is likely dying soon anyhow.
+                         failed = true;
+                         break;
+@@ -1274,6 +1291,16 @@
+                                          device->work_buffer, device->spec.format, device->spec.channels, device->chmap, NULL, 1.0f);
+                         }
+                         MixFloat32Audio(mix_buffer, (float *) device->work_buffer, br);
++                    }
++                }
++
++                if (mix_any_stream) {  // (frames provided = the least supplied by the logical device's streams)
++                    const Uint64 provided = (mix_min_provided > 0) ? (Uint64)mix_min_provided : 0;
++                    device->diag_bytes_requested += (Uint64)work_buffer_size;
++                    device->diag_bytes_provided += provided;
++                    if (mix_min_provided < work_buffer_size) {
++                        device->diag_bytes_missing += (Uint64)work_buffer_size - provided;
++                        device->diag_underflow_events++;
+                     }
+                 }
+ 
+@@ -2219,6 +2246,71 @@
+     return result;
+ }
+ 
++bool SDL_GetAudioStreamDiagnostics(SDL_AudioStream *stream, SDL_AudioDiagnostics *diagnostics)
++{
++    if (diagnostics) {
++        SDL_zerop(diagnostics);
++    }
++    CHECK_PARAM(!stream) {
++        SDL_InvalidParamError("stream");
++        return false;
++    }
++    CHECK_PARAM(!diagnostics) {
++        SDL_InvalidParamError("diagnostics");
++        return false;
++    }
++
++    const SDL_AudioDeviceID devid = SDL_GetAudioStreamDevice(stream);
++    if (!devid) {
++        return false;
++    }
++
++    SDL_AudioDevice *device = NULL;
++    SDL_LogicalAudioDevice *logdev = ObtainLogicalAudioDevice(devid, &device);
++    if (!logdev || !device) {
++        if (device) {
++            ReleaseAudioDevice(device);
++        }
++        return false;
++    }
++
++    diagnostics->format = (int)device->spec.format;
++    diagnostics->channels = device->spec.channels;
++    diagnostics->freq = device->spec.freq;
++    diagnostics->sample_frames = device->sample_frames;
++    diagnostics->buffer_size = device->buffer_size;
++    diagnostics->work_buffer_size = device->work_buffer_size;
++    diagnostics->simple_copy = device->simple_copy;
++    diagnostics->iterations = device->diag_iterations;
++    diagnostics->bytes_requested = device->diag_bytes_requested;
++    diagnostics->bytes_provided = device->diag_bytes_provided;
++    diagnostics->bytes_missing = device->diag_bytes_missing;
++    diagnostics->underflow_events = device->diag_underflow_events;
++    diagnostics->aaudio_callbacks = (Uint64)(Uint32)SDL_GetAtomicInt(&device->diag_aaudio_callbacks);
++    diagnostics->aaudio_frames_requested = (Uint64)(Uint32)SDL_GetAtomicInt(&device->diag_aaudio_frames_requested);
++    diagnostics->aaudio_frames_provided = (Uint64)(Uint32)SDL_GetAtomicInt(&device->diag_aaudio_frames_provided);
++    diagnostics->aaudio_frames_missed = (Uint64)(Uint32)SDL_GetAtomicInt(&device->diag_aaudio_frames_missed);
++    diagnostics->aaudio_underflow_events = (Uint64)(Uint32)SDL_GetAtomicInt(&device->diag_aaudio_underflow_events);
++    diagnostics->aaudio_xruns = (Uint64)(Uint32)SDL_GetAtomicInt(&device->diag_aaudio_xruns);
++    diagnostics->aaudio_buffer_frames = device->diag_aaudio_buffer_frames;
++    diagnostics->aaudio_frames_per_callback = device->diag_aaudio_frames_per_callback;
++    diagnostics->aaudio_num_buffers = device->diag_aaudio_num_buffers;
++    diagnostics->aaudio_mixbuf_bytes = device->diag_aaudio_mixbuf_bytes;
++
++    SDL_AudioSpec src_spec, dst_spec;
++    if (SDL_GetAudioStreamFormat(stream, &src_spec, &dst_spec)) {
++        diagnostics->src_format = (int)src_spec.format;
++        diagnostics->src_channels = src_spec.channels;
++        diagnostics->src_freq = src_spec.freq;
++        diagnostics->dst_format = (int)dst_spec.format;
++        diagnostics->dst_channels = dst_spec.channels;
++        diagnostics->dst_freq = dst_spec.freq;
++    }
++
++    ReleaseAudioDevice(device);
++    return true;
++}
++
+ SDL_AudioStream *SDL_OpenAudioDeviceStream(SDL_AudioDeviceID devid, const SDL_AudioSpec *spec, SDL_AudioStreamCallback callback, void *userdata)
+ {
+     SDL_AudioDeviceID logdevid = SDL_OpenAudioDevice(devid, spec);
+--- a/src/audio/SDL_sysaudio.h
++++ b/src/audio/SDL_sysaudio.h
+@@ -353,6 +353,24 @@
+ 
+     // All logical devices associated with this physical device.
+     SDL_LogicalAudioDevice *logical_devices;
++
++    // Runtime audio diagnostics (SDL_GetAudioStreamDiagnostics; RaymanLegendsAndroid addition).
++    // The plain fields are updated under `lock`; the AAudio ones may be updated from the AAudio callback.
++    Uint64 diag_iterations;
++    Uint64 diag_bytes_requested;
++    Uint64 diag_bytes_provided;
++    Uint64 diag_bytes_missing;
++    Uint64 diag_underflow_events;
++    SDL_AtomicInt diag_aaudio_callbacks;
++    SDL_AtomicInt diag_aaudio_frames_requested;
++    SDL_AtomicInt diag_aaudio_frames_provided;
++    SDL_AtomicInt diag_aaudio_frames_missed;
++    SDL_AtomicInt diag_aaudio_underflow_events;
++    SDL_AtomicInt diag_aaudio_xruns;
++    int diag_aaudio_buffer_frames;
++    int diag_aaudio_frames_per_callback;
++    int diag_aaudio_num_buffers;
++    int diag_aaudio_mixbuf_bytes;
+ };
+ 
+ typedef struct AudioBootStrap
+--- a/include/SDL3/SDL_audio.h
++++ b/include/SDL3/SDL_audio.h
+@@ -1679,6 +1679,59 @@
+ 
+ 
+ /**
++ * Runtime audio diagnostics for the device behind a stream.
++ *
++ * This is a RaymanLegendsAndroid addition (not part of upstream SDL): the
++ * device thread's counters and buffer sizes, plus the AAudio backend's
++ * callback and xrun counters, so audio dropouts can be diagnosed without
++ * changing the buffer sizes.
++ */
++typedef struct SDL_AudioDiagnostics
++{
++    int format;                 /**< The device's sample format (SDL_AudioFormat). */
++    int channels;               /**< The device's channel count. */
++    int freq;                   /**< The device's sample rate. */
++    int sample_frames;          /**< The device's sample frames per period. */
++    int buffer_size;            /**< The device's buffer size in bytes. */
++    int work_buffer_size;       /**< The device's mixing scratch buffer size in bytes. */
++    bool simple_copy;           /**< True when the device thread copies one stream without mixing. */
++    int src_format;             /**< The bound stream's input format. */
++    int src_channels;           /**< The bound stream's input channel count. */
++    int src_freq;               /**< The bound stream's input sample rate. */
++    int dst_format;             /**< The bound stream's output format. */
++    int dst_channels;           /**< The bound stream's output channel count. */
++    int dst_freq;               /**< The bound stream's output sample rate. */
++    Uint64 iterations;          /**< Device thread iterations that requested a buffer. */
++    Uint64 bytes_requested;     /**< Bytes the device thread asked the stream(s) for. */
++    Uint64 bytes_provided;      /**< Bytes the stream(s) supplied. */
++    Uint64 bytes_missing;       /**< Requested bytes not supplied (filled with silence). */
++    Uint64 underflow_events;    /**< Iterations where the stream(s) supplied less than requested. */
++    Uint64 aaudio_callbacks;    /**< AAudio data callbacks. */
++    Uint64 aaudio_frames_requested; /**< Frames AAudio asked for. */
++    Uint64 aaudio_frames_provided;  /**< Frames copied to the AAudio callback buffer. */
++    Uint64 aaudio_frames_missed;    /**< Frames AAudio asked for and got silence. */
++    Uint64 aaudio_underflow_events; /**< AAudio callbacks with missed frames. */
++    Uint64 aaudio_xruns;            /**< Last AAudioStream_getXRunCount() value. */
++    int aaudio_buffer_frames;       /**< AAudio buffer capacity in frames. */
++    int aaudio_frames_per_callback; /**< AAudio frames per data callback. */
++    int aaudio_num_buffers;         /**< SDL AAudio ring buffers. */
++    int aaudio_mixbuf_bytes;        /**< SDL AAudio ring size in bytes. */
++} SDL_AudioDiagnostics;
++
++/**
++ * Get runtime diagnostics for the audio device a stream is bound to.
++ *
++ * \param stream the audio stream to query.
++ * \param diagnostics filled with the device's diagnostics.
++ * \returns true on success or false on failure; call SDL_GetError() for more
++ *          information.
++ *
++ * \threadsafety It is safe to call this function from any thread.
++ */
++extern SDL_DECLSPEC bool SDLCALL SDL_GetAudioStreamDiagnostics(SDL_AudioStream *stream, SDL_AudioDiagnostics *diagnostics);
++
++
++/**
+  * Tell the stream that you're done sending data, and anything being buffered
+  * should be converted/resampled and made available immediately.
+  *
+--- a/src/dynapi/SDL_dynapi.sym
++++ b/src/dynapi/SDL_dynapi.sym
+@@ -1271,6 +1271,7 @@
+     SDL_LoadSurface_IO;
+     SDL_LoadSurface;
+     SDL_SetWindowFillDocument;
++    SDL_GetAudioStreamDiagnostics;
+     # extra symbols go here (don't modify this line)
+   local: *;
+ };
+--- a/src/dynapi/SDL_dynapi_procs.h
++++ b/src/dynapi/SDL_dynapi_procs.h
+@@ -1305,3 +1305,4 @@
+ SDL_DYNAPI_PROC(SDL_Surface*,SDL_LoadSurface_IO,(SDL_IOStream *a,bool b),(a,b),return)
+ SDL_DYNAPI_PROC(SDL_Surface*,SDL_LoadSurface,(const char *a),(a),return)
+ SDL_DYNAPI_PROC(bool,SDL_SetWindowFillDocument,(SDL_Window *a,bool b),(a,b),return)
++SDL_DYNAPI_PROC(bool,SDL_GetAudioStreamDiagnostics,(SDL_AudioStream *a,SDL_AudioDiagnostics *b),(a,b),return)
+--- a/src/dynapi/SDL_dynapi_overrides.h
++++ b/src/dynapi/SDL_dynapi_overrides.h
+@@ -1297,3 +1297,4 @@
+ #define SDL_LoadSurface_IO SDL_LoadSurface_IO_REAL
+ #define SDL_LoadSurface SDL_LoadSurface_REAL
+ #define SDL_SetWindowFillDocument SDL_SetWindowFillDocument_REAL
++#define SDL_GetAudioStreamDiagnostics SDL_GetAudioStreamDiagnostics_REAL

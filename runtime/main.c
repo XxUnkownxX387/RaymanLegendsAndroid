@@ -11,6 +11,7 @@
 #include "codemods.h"
 #include "gamelib.h"
 #include "paths.h"
+#include "platform.h"
 #include "romfs_build.h"
 #include "settings.h"
 #include "hle.h"
@@ -288,6 +289,9 @@ int main(int argc, char **argv) {
         else if (argv[i][0] != '-') root = arg_root;
     }
     rt_paths_init();  // the data root becomes the working directory (runtime/paths.h)
+#ifdef __ANDROID__
+    plat_log_start();  // the permanent journal in the data root (Diagnostics reads it, no ADB needed)
+#endif
     { extern void benchmark_init(void); benchmark_init(); }  // (LARECOMP_BENCHMARK, hle/benchmark.c)
     for (bool title = !skip_launcher;;) {
         if (title) {  // start screen (runtime/ui/launcher.mm): game files setup, settings
