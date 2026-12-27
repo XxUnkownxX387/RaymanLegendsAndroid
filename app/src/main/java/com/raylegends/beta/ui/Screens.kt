@@ -970,7 +970,7 @@ object Screens {
         )
         logScroll.addView(
             logPanel,
-            LinearLayout.LayoutParams(
+            FrameLayout.LayoutParams(
                 ui.dp(420f),
                 ui.dp(110f),
                 Gravity.TOP or Gravity.CENTER,
