@@ -33,6 +33,7 @@ val genDir = layout.buildDirectory.dir("generated/raylegends")
 
 val prepareGen by tasks.registering {
     val gen = rootProject.file("android/deps/out/gen")
+    val depsLib = rootProject.file("android/deps/out/lib")
     val sources = listOf(
         "tools/gen.py", "tools/lifter.py", "tools/analyze.py", "tools/nso.py",
         "tools/passes.py", "tools/patches.py", "tools/simd_c.py",
@@ -40,6 +41,7 @@ val prepareGen by tasks.registering {
         "runtime/simd_fp.h", "runtime/gamelib.h", "runtime/hle/hle_symbols.txt",
     ).map { rootProject.file(it) }
     inputs.property("genPresent", gen.resolve("zig/libzig.so").isFile)
+    inputs.files(project.fileTree(depsLib) { include("*.so") })
     if (gen.isDirectory) inputs.dir(gen)
     inputs.files(sources)
     outputs.dir(genDir)
@@ -47,20 +49,37 @@ val prepareGen by tasks.registering {
         val out = genDir.get().asFile
         out.deleteRecursively()
         out.mkdirs()
+        // AGP attend la structure <srcDir>/<abi>/*.so : toutes les bibliothèques (deps + gen)
+        // sont rassemblées dans ce seul dossier source, sans doublon.
+        val jni = out.resolve("jniLibs/arm64-v8a")
+        jni.mkdirs()
+        val seen = HashMap<String, String>()
+        fun stageLib(f: File, origin: String) {
+            if (!f.isFile) throw GradleException("Bibliothèque absente : ${f.path} ($origin)")
+            val previous = seen.put(f.name, origin)
+            if (previous != null) throw GradleException("Bibliothèque dupliquée ${f.name} : $previous et $origin")
+            f.copyTo(File(jni, f.name), overwrite = true)
+        }
+        // Bibliothèques précompilées de SDL / shaderc (android/deps/out/lib).
+        val depLibs = depsLib.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".so") }
+            ?.sortedBy { it.name }
+            .orEmpty()
+        if (depLibs.isEmpty()) {
+            throw GradleException("Bibliothèques de deps absentes : ${depsLib.path} (lancer android/deps/build_deps.sh)")
+        }
+        for (f in depLibs) stageLib(f, "deps")
         // Sans android/deps/out/gen (build local sans build_gen_deps.sh), l'APK reste
         // constructible mais sans les outils de génération ; la CI vérifie leur présence.
         if (!gen.resolve("zig/libzig.so").isFile) return@doLast
-        val jni = out.resolve("jniLibs/arm64-v8a")
-        jni.mkdirs()
-        val libs = listOf(
-            gen.resolve("zig/libzig.so"),
-            gen.resolve("python/libpymain.so"),
-            gen.resolve("python/libpython3.14.so"),
-        ) + (gen.resolve("lib").listFiles()?.filter { it.isFile && it.name.endsWith(".so") } ?: emptyList())
-        for (f in libs) {
-            if (!f.isFile) throw GradleException("Outil gen absent : ${f.path} (lancer android/deps/build_gen_deps.sh)")
-            f.copyTo(File(jni, f.name), overwrite = true)
-        }
+        val genLibs = (
+            listOf(
+                gen.resolve("zig/libzig.so"),
+                gen.resolve("python/libpymain.so"),
+                gen.resolve("python/libpython3.14.so"),
+            ) + (gen.resolve("lib").listFiles()?.filter { it.isFile && it.name.endsWith(".so") } ?: emptyList())
+            ).sortedBy { it.name }
+        for (f in genLibs) stageLib(f, "gen")
         val a = out.resolve("assets/gen")
         a.mkdirs()
         gen.resolve("python/lib").copyRecursively(a.resolve("python/lib"), overwrite = true)
@@ -106,7 +125,10 @@ val generateSmaaInc by tasks.registering {
         out.writeText(inc)
     }
 }
-tasks.matching { it.name.startsWith("configureCMake") || it.name.startsWith("buildCMake") }.configureEach {
+tasks.matching {
+    it.name.startsWith("configureCMake") || it.name.startsWith("buildCMake") ||
+        (it.name.startsWith("merge") && (it.name.contains("JniLibFolders") || it.name.contains("NativeLibs")))
+}.configureEach {
     dependsOn(generateSmaaInc)
     dependsOn(prepareGen)
 }
@@ -144,8 +166,9 @@ android {
         getByName("main") {
             // Les sources Java de SDL (org.libsdl.app.*) vivent dans android/deps/out/java (racine du dépôt).
             java.srcDirs("src/main/java", rootProject.file("android/deps/out/java"))
-            // Les bibliothèques précompilées de deps (libSDL3.so, libshaderc_shared.so, ...) et les outils gen.
-            jniLibs.srcDirs(deps.resolve("lib"), genDir.get().asFile.resolve("jniLibs"))
+            // Bibliothèques précompilées de deps et outils gen, rassemblés par prepareGen
+            // dans jniLibs/arm64-v8a/*.so (structure ABI attendue par AGP).
+            jniLibs.srcDirs(genDir.get().asFile.resolve("jniLibs"))
             assets.srcDirs("src/main/assets", genDir.get().asFile.resolve("assets"))
         }
     }
