@@ -103,6 +103,8 @@ typedef struct {
     SDL_AudioStream *stream;
     FILE *wav;
     uint32_t wav_bytes;
+    uint64_t wav_end_ns;  // when the wav capture ends (0: no limit)
+    uint8_t wav_finalized;  // the header's size was patched (after the capture's end)
     uint32_t clip_frames, clipped;  // (the output's samples past full scale: render_frame)
     float peak;
     pthread_t thread;
@@ -1168,9 +1170,14 @@ static void *renderer_tick(void *arg) {
             sec_put_calls++;
         }
         if (r->wav && r->state == 0) {
-            fwrite(out, 1, frame_bytes, r->wav);
-            r->wav_bytes += frame_bytes;
-            if ((r->elapsed_frames & 255) == 0) { wav_header(r->wav, r->wav_bytes); fflush(r->wav); }
+            if (mono_ns() < r->wav_end_ns) {
+                fwrite(out, 1, frame_bytes, r->wav);
+                r->wav_bytes += frame_bytes;
+                if ((r->elapsed_frames & 255) == 0) { wav_header(r->wav, r->wav_bytes); fflush(r->wav); }
+            } else if (!r->wav_finalized) {  // the 20 s capture is over: patch the header's size once
+                r->wav_finalized = 1;
+                wav_header(r->wav, r->wav_bytes);
+            }
         }
         if (mono_ns() - diag.last_ns >= 1000000000ull) {
             char extra[256];
@@ -1498,7 +1505,11 @@ static void request_update(Renderer *r, IpcReq *req, IpcResp *resp) {
 static void renderer_open_output(Renderer *r) {
     if (getenv("LARECOMP_AUDIO_WAV")) {
         r->wav = fopen(getenv("LARECOMP_AUDIO_WAV"), "wb");
-        if (r->wav) wav_header(r->wav, 0);
+        if (r->wav) {
+            wav_header(r->wav, 0);
+            // the export option records 20 s of PCM (the renderer output), then stops
+            r->wav_end_ns = mono_ns() + 20ull * 1000000000ull;
+        }
     }
     if (getenv("LARECOMP_NO_AUDIO") && strcmp(getenv("LARECOMP_NO_AUDIO"), "0")) return;
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { LOG("[audren] SDL audio init failed: %s\n", SDL_GetError()); return; }

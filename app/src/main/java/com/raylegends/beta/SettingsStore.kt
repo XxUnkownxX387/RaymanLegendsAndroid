@@ -20,9 +20,14 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_ANIMATIONS, true)
         set(value) = prefs.edit().putBoolean(KEY_ANIMATIONS, value).apply()
 
+    var audioExport: Boolean
+        get() = prefs.getBoolean(KEY_AUDIO_EXPORT, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUDIO_EXPORT, value).apply()
+
     private companion object {
         const val PREFS_NAME = "rl_ui_settings"
         const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
         const val KEY_ANIMATIONS = "interface_animations"
+        const val KEY_AUDIO_EXPORT = "audio_export"
     }
 }

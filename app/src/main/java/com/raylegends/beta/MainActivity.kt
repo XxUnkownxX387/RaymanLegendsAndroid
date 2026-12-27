@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.system.Os
 import android.provider.Settings
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -84,6 +85,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         ui = Ui(this)
         store = SettingsStore(this)
         loadVersion()
+        Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
+            recordJavaException(throwable)
+        }
 
         val root = FrameLayout(this)
         background = ArtworkBackdropView(this)
@@ -272,6 +276,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         )
     }
 
+    private fun recordJavaException(t: Throwable) {
+        javaExceptions.add("Java exception " + t.javaClass.name + ": " + t.message)
+    }
+
     private fun diagnosticLogPaths(): List<File> {
         val bases = mutableListOf<File?>()
         bases.add(getExternalFilesDir(null))
@@ -292,27 +300,21 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         return paths.filter { it.isFile }
     }
 
-    private fun copyDiagnosticLog() {
-        val paths = diagnosticLogPaths()
-        val parts = paths.mapNotNull { path ->
-            runCatching { path.readText() }.getOrNull()
-        }
-        val text = parts.joinToString("\n")
-        val clipboard = getSystemService(ClipboardManager::class.java)
-        if (clipboard != null) {
-            clipboard.setPrimaryClip(ClipData.newPlainText("Journal runtime", text.ifEmpty { "Journal runtime vide." }))
-            Toast.makeText(this, "Journal copié dans le presse-papiers.", Toast.LENGTH_SHORT).show()
-        } else {
-            Toast.makeText(this, "Presse-papiers indisponible.", Toast.LENGTH_SHORT).show()
-        }
-    }
-
     private fun isCrashMarker(line: String): Boolean {
         val t = line.trim()
         return t.startsWith("=====") && t.endsWith("=====")
     }
 
     private fun exportDiagnosticLog() {
+        try {
+            exportDiagnosticLogImpl()
+        } catch (t: Throwable) {
+            recordJavaException(t)
+            Toast.makeText(this, "Erreur pendant l'export : " + t.message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun exportDiagnosticLogImpl() {
         val src = diagnosticLogPaths().firstOrNull { it.isFile }
         if (src == null) {
             Toast.makeText(this, "Journal introuvable.", Toast.LENGTH_SHORT).show()
@@ -344,6 +346,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val writer = FileWriter(dst)
         for (l in crashLines) writer.write(l + "\n")
         for (l in before) writer.write(l + "\n")
+        writer.write("\n===== JAVA EXCEPTIONS =====\n")
+        for (e in javaExceptions) writer.write(e + "\n")
         writer.close()
         Toast.makeText(this, "Exporté : $dst", Toast.LENGTH_SHORT).show()
     }
@@ -454,7 +458,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             ),
         )
         frame.addView(
-            Screens.diagnosticOverlay(this, ui, ::goBack, ::copyDiagnosticLog, ::exportDiagnosticLog),
+            Screens.diagnosticOverlay(this, ui, ::goBack, ::exportDiagnosticLog),
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -496,6 +500,20 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         background.animationsEnabled = store.animations
+        applyAudioExportEnv()
+    }
+
+    private fun applyAudioExportEnv() {
+        if (!store.audioExport) return
+        try {
+            val external = Environment.getExternalStorageDirectory() ?: return
+            val dir = File(external, "Download")
+            if (!dir.isDirectory) dir.mkdirs()
+            val path = File(dir, "raylegends-audio.wav").absolutePath
+            Os.setenv("LARECOMP_AUDIO_WAV", path, true)
+        } catch (_: Exception) {
+            // setenv échoue rarement sur ces clés
+        }
     }
 
     // -------------------------------------------------------------- Divers
@@ -557,6 +575,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     companion object {
         private const val REQUEST_POST_NOTIFICATIONS = 1001
+        val javaExceptions = mutableListOf<String>()
 
         init {
             System.loadLibrary("rl_runtime")
