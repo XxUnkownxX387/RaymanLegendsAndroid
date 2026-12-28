@@ -98,6 +98,7 @@ Cpu *kernel_current_cpu(void);
 // TLS free-list validation (main 1.0.0 allocator; runtime hooks, report only - the fault stays visible)
 void kernel_tls_check_slot(Cpu *c, const char *where);
 void kernel_tls_check_head(Cpu *c, const char *where);
+void rt_tls_write_watch(Cpu *c);
 
 // ---- ipc.c
 typedef struct Service Service;

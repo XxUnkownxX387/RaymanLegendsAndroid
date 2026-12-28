@@ -855,6 +855,56 @@ void kernel_tls_check_head(Cpu *c, const char *where) {
     tls_log_frames(where, c);
 }
 
+// Format `words` little-endian u64 values at guest address `addr` as 16 hex chars each.
+static void tls_hex_words(uint64_t addr, int words, char *out) {
+    size_t n = 0;
+    for (int i = 0; i < words; i++) {
+        uint64_t v = *(const uint64_t *)(uintptr_t)(addr + 8 * i);
+        int w = snprintf(out + n, 17, "%016llx", (unsigned long long)v);
+        if (w < 0 || (size_t)w >= 17) break;
+        n += (size_t)w;
+    }
+    out[n] = '\0';
+}
+
+// Watch the free-list head value loaded by the patched "ldr x9, [x8]" (tools/patches.py).
+// Called right after the load, so c->x[9] holds the loaded value: if it is non-null but
+// invalid (misaligned or outside the guest window), log once. The log reports the source
+// block x8 (not the slot x19), x9, the class, the thread, the guest LR, and the memory
+// around x8 (64 bytes before, 128 from). The zone around x8 is only read after it is
+// verified to lie inside the guest window, so a bogus x8 cannot crash the host.
+void rt_tls_write_watch(Cpu *c) {
+    const uint64_t x9 = c->x[9];
+    if (x9 == 0) return;
+    if ((x9 & 7) == 0 && x9 >= GUEST_LO && x9 <= GUEST_HI - 8) return;
+    static int logged;
+    if (logged) return;
+    logged = 1;
+    const uint64_t x8 = c->x[8];
+    const uint32_t cls = (uint32_t)c->x[11];
+    const KThread *kt = t_cur;
+    const uint64_t thread_id = kt ? kt->id : 0;
+    const uint64_t lr = c->x[30];
+    // The dump covers [x8-64, x8-1] (64 bytes) and [x8, x8+127] (128 bytes); only
+    // read it once the whole range is inside the guest window.
+    const bool zone_ok = x8 >= GUEST_LO + 64 && x8 + 128 <= GUEST_HI;
+    char line[640];
+    char before[8 * 16 + 1];
+    char from[16 * 16 + 1];
+    int n = snprintf(line, sizeof line,
+        "[suspect] source block x8=%016llx x9=%016llx class=%u thread=%llu lr=%016llx zone_ok=%d",
+        (unsigned long long)x8, (unsigned long long)x9, cls,
+        (unsigned long long)thread_id, (unsigned long long)lr, zone_ok ? 1 : 0);
+    if (n > 0 && (size_t)n < sizeof line) {
+        if (zone_ok) {
+            tls_hex_words(x8 - 64, 8, before);
+            tls_hex_words(x8, 16, from);
+            n = snprintf(line + n, sizeof line - (size_t)n, " before=[%s] from=[%s]", before, from);
+        }
+    }
+    tls_log_line(line);
+}
+
 // ------------------------------------------------------------------ mutex / condvar (Horizon semantics)
 // Mutex word: owner handle | WAITERS_BIT. Waiting threads sleep on the global cond and are handed ownership.
 

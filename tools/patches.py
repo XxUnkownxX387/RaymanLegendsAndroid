@@ -28,8 +28,10 @@ def _tls_check_head(gen, a):
     w = _word(gen, a)
     assert w == 0xf9400109, hex(w)  # ldr x9, [x8]
     return ('{ extern void kernel_tls_check_head(Cpu *, const char *); '
+            'extern void rt_tls_write_watch(Cpu *); '
             'kernel_tls_check_head(c, "0xa0a158"); '
-            'uint64_t ea = c->x[8]; uint64_t v = LD64(ea); c->x[9] = (uint64_t)(v); }'
+            'uint64_t ea = c->x[8]; uint64_t v = LD64(ea); c->x[9] = (uint64_t)(v); '
+            'rt_tls_write_watch(c); }'
             f'  /* {a:#x}: ldr x9, [x8] + contrôle TLS (tools/patches.py) */')
 
 
