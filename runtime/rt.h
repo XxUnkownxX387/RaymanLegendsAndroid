@@ -95,6 +95,9 @@ KThread *kernel_create_main_thread(uint64_t entry, uint64_t stack_size, int prio
 void kernel_run_main(KThread *t, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3, uint64_t x4);
 uint32_t kernel_current_thread_handle(void);
 Cpu *kernel_current_cpu(void);
+// TLS free-list validation (main 1.0.0 allocator; runtime hooks, report only - the fault stays visible)
+void kernel_tls_check_slot(Cpu *c, const char *where);
+void kernel_tls_check_head(Cpu *c, const char *where);
 
 // ---- ipc.c
 typedef struct Service Service;

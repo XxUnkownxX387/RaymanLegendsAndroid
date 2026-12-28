@@ -667,7 +667,30 @@ static void *thread_main(void *arg) {
 }
 
 static KThread *thread_new(uint64_t entry, uint64_t arg, uint64_t stack_top, int prio, int core) {
+    // Each thread has two regions: a 0x200-byte ThreadLocalRegion (TPIDRRO_EL0: IPC message
+    // buffer at +0, TLS TP at +0x1f0, current ThreadType* at +0x1f8) and a separate TLS block
+    // (TPIDR_EL0). main's TLS has objects at offsets 0 and 0x1860, so it needs at least 0x2000
+    // bytes and must not alias the ThreadLocalRegion.
+    // Allocation is serialized with g_klock (CreateThread can run on several guest threads at once).
+    // The top 0x1000 page of the region is GetInfo 20's UserExceptionContextAddress (zero page):
+    // never hand it out.
+    const uint64_t tls_limit = TLS_BASE + TLS_SIZE - 0x1000;
+    pthread_mutex_lock(&g_klock);
+    if (tls_next < TLS_BASE || tls_next > tls_limit - 0x3000) {
+        uint64_t next = tls_next;
+        pthread_mutex_unlock(&g_klock);
+        LOG("[kernel] TLS region full: next=%llx base=%llx size=%llx limit=%llx, CreateThread "
+            "entry=%llx arg=%llx stack=%llx prio=%d core=%d\n",
+            (unsigned long long)next, (unsigned long long)TLS_BASE, (unsigned long long)TLS_SIZE,
+            (unsigned long long)tls_limit, (unsigned long long)entry, (unsigned long long)arg,
+            (unsigned long long)stack_top, prio, core);
+        return NULL;
+    }
     KThread *t = calloc(1, sizeof *t);
+    if (!t) {
+        pthread_mutex_unlock(&g_klock);
+        FATAL("out of memory\n");
+    }
     kcond_init(&t->cond);
     t->obj.type = KOBJ_THREAD;
     t->entry = entry;
@@ -679,10 +702,6 @@ static KThread *thread_new(uint64_t entry, uint64_t arg, uint64_t stack_top, int
     t->cpu.x[0] = arg;
     t->cpu.sp = stack_top & ~15ull;
     t->cpu.excl_addr = ~0ull;
-    // Each thread has two regions: a 0x200-byte ThreadLocalRegion (TPIDRRO_EL0: IPC message
-    // buffer at +0, TLS TP at +0x1f0, current ThreadType* at +0x1f8) and a separate TLS block
-    // (TPIDR_EL0). main's TLS has objects at offsets 0 and 0x1860, so it needs at least 0x2000
-    // bytes and must not alias the ThreadLocalRegion.
     uint64_t tls_block = tls_next, tlr = tls_next + 0x2000;
     tls_next += 0x3000;
     memset((void *)(uintptr_t)tls_block, 0, 0x2000);
@@ -692,7 +711,6 @@ static KThread *thread_new(uint64_t entry, uint64_t arg, uint64_t stack_top, int
     t->cpu.tpidrro = tlr;
     *(uint64_t *)(uintptr_t)(tlr + 0x1f0) = tls_block;
     t->cpu.thread = t;
-    pthread_mutex_lock(&g_klock);
     t->anext = g_threads;
     g_threads = t;
     pthread_mutex_unlock(&g_klock);
@@ -740,6 +758,7 @@ KThread *kernel_create_main_thread(uint64_t entry, uint64_t stack_size, int prio
     uint64_t stack = STACK_BASE + STACK_SIZE - ((stack_size + 0xFFFF) & ~0xFFFFull);
     region_add(stack, stack_size, 0xB, 3);
     KThread *t = thread_new(entry, 0, stack + stack_size, prio, 0);
+    if (!t) FATAL("[kernel] TLS region full: cannot create the main thread\n");
     t->handle = kernel_new_handle(&t->obj);
     return t;
 }
@@ -752,6 +771,89 @@ void kernel_run_main(KThread *t, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t
 uint32_t kernel_current_thread_handle(void) { return t_cur ? t_cur->handle : 0; }
 Cpu *kernel_current_cpu(void) { return t_cur ? &t_cur->cpu : NULL; }
 KThread *kernel_current_thread(void) { return t_cur; }
+
+// ---- TLS free-list validation (main 1.0.0's allocator at +0xa0a0ec)
+// Every thread gets a 0x2000-byte TLS block at TPIDR_EL0. The allocator indexes its per-class
+// free-list heads at TPIDR_EL0 + tls_offset + class * 24 (x19), then takes the head (x8 = [x19])
+// and dereferences it (x9 = [x8]). A head outside the guest window (or misaligned) crashes there.
+// These checks run before those loads (native hooks); they only report and return 0, so the
+// original instruction - and its fault - is left visible. The synchronous platform log puts the
+// evidence in the crash ring/journal before the fault, where the async log thread can't.
+static void tls_log_line(const char *line) {
+#ifdef __ANDROID__
+    plat_log_sync(line);
+#else
+    fprintf(stderr, "%s\n", line);
+#endif
+}
+
+static void tls_log_frames(const char *where, const Cpu *c) {
+    uint64_t fp = c->x[29];
+    char frames[16 * 19 + 1];
+    size_t n = 0;
+    frames[0] = 0;
+    for (int i = 0; i < 16 && fp >= GUEST_LO && fp <= GUEST_HI - 16 && !(fp & 7); i++) {
+        uint64_t next = *(const uint64_t *)(uintptr_t)fp;
+        uint64_t ret = *(const uint64_t *)(uintptr_t)(fp + 8);
+        int w = snprintf(frames + n, sizeof frames - n, " %llx", (unsigned long long)ret);
+        if (w > 0 && (size_t)w < sizeof frames - n) n += (size_t)w;
+        if (next <= fp) break;
+        fp = next;
+    }
+    char line[400];
+    snprintf(line, sizeof line, "[tls] %s guest frames (fp=%llx lr=%llx):%s", where,
+             (unsigned long long)c->x[29], (unsigned long long)c->x[30], n ? frames : " (none readable)");
+    tls_log_line(line);
+}
+
+void kernel_tls_check_slot(Cpu *c, const char *where) {
+    const uint64_t tpidr = c->tpidr, slot = c->x[19];
+    const uint32_t cls = (uint32_t)c->x[11];
+    const KThread *kt = t_cur;
+    const bool tls_ok = tpidr >= GUEST_LO && tpidr <= GUEST_HI - 0x2000;
+    const bool slot_ok = tls_ok && slot >= tpidr && slot <= tpidr + 0x2000 - 8 && !(slot & 7);
+    if (slot_ok) return;
+    static unsigned bad;
+    unsigned n = __atomic_fetch_add(&bad, 1, __ATOMIC_RELAXED);
+    if (n >= 32 && (n & 255)) return;
+    char line[512];
+    snprintf(line, sizeof line,
+             "[tls] %s invalid free-list slot: tpidr=%llx class=%u slot=%llx offset=%lld tls_ok=%d "
+             "thread=%llu/%x tpidr_expected=%llx lr=%llx sp=%llx fp=%llx invalid=%u",
+             where, (unsigned long long)tpidr, cls, (unsigned long long)slot,
+             (long long)(slot - tpidr), tls_ok ? 1 : 0,
+             (unsigned long long)(kt ? kt->id : 0), kt ? kt->handle : 0,
+             (unsigned long long)(kt ? kt->cpu.tpidr : 0), (unsigned long long)c->x[30],
+             (unsigned long long)c->sp, (unsigned long long)c->x[29], n + 1);
+    tls_log_line(line);
+    tls_log_frames(where, c);
+}
+
+void kernel_tls_check_head(Cpu *c, const char *where) {
+    const uint64_t tpidr = c->tpidr, slot = c->x[19], head = c->x[8];
+    const uint32_t cls = (uint32_t)c->x[11];
+    const KThread *kt = t_cur;
+    const bool tls_ok = tpidr >= GUEST_LO && tpidr <= GUEST_HI - 0x2000;
+    const bool slot_ok = tls_ok && slot >= tpidr && slot <= tpidr + 0x2000 - 8 && !(slot & 7);
+    const bool head_ok = head != 0 && !(head & 7) && head >= GUEST_LO && head <= GUEST_HI - 8;
+    if (head_ok) return;
+    static unsigned bad;
+    unsigned n = __atomic_fetch_add(&bad, 1, __ATOMIC_RELAXED);
+    if (n >= 32 && (n & 255)) return;
+    uint64_t slot_val = 0;
+    if (slot_ok) slot_val = *(const uint64_t *)(uintptr_t)slot;
+    char line[512];
+    snprintf(line, sizeof line,
+             "[tls] %s invalid free-list head: head=%llx tpidr=%llx class=%u slot=%llx offset=%lld "
+             "slot_val=%llx slot_ok=%d head_ok=%d thread=%llu/%x tpidr_expected=%llx lr=%llx sp=%llx fp=%llx invalid=%u",
+             where, (unsigned long long)head, (unsigned long long)tpidr, cls, (unsigned long long)slot,
+             (long long)(slot - tpidr), (unsigned long long)slot_val, slot_ok ? 1 : 0, head_ok ? 1 : 0,
+             (unsigned long long)(kt ? kt->id : 0), kt ? kt->handle : 0,
+             (unsigned long long)(kt ? kt->cpu.tpidr : 0), (unsigned long long)c->x[30],
+             (unsigned long long)c->sp, (unsigned long long)c->x[29], n + 1);
+    tls_log_line(line);
+    tls_log_frames(where, c);
+}
 
 // ------------------------------------------------------------------ mutex / condvar (Horizon semantics)
 // Mutex word: owner handle | WAITERS_BIT. Waiting threads sleep on the global cond and are handed ownership.
@@ -1295,6 +1397,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         int core = (int32_t)x[5];
         if (core != -2 && (core < 0 || core > 3)) { x[0] = R_INVALID_CORE; break; }
         KThread *t = thread_new(x[1], x[2], x[3], (int)x[4], (int)(int32_t)x[5]);
+        if (!t) { x[0] = R_OUT_OF_RESOURCE; break; }
         t->handle = kernel_new_handle(&t->obj);
 #ifdef __ANDROID__
         LOG("[kernel] CreateThread entry=%llx arg=%llx stack=%llx prio=%d core=%d -> %x (by %x)\n", x[1], x[2], x[3],

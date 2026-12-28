@@ -45,6 +45,9 @@ void plat_thread_realtime(uint64_t period_ns);  // periodic timing thread (vsync
 void plat_init(void);                                // first thing in main()
 #ifdef __ANDROID__
 void plat_log_start(void);  // opens the permanent journal in the data root (after rt_paths_init)
+// Writes one line straight into the journal and the crash ring (not through the async log thread): for
+// evidence that must be there before an imminent fault. The line is added as-is (no trailing newline).
+void plat_log_sync(const char *line);
 #endif
 bool plat_exe_path(char *buf, size_t size);
 void plat_exec(char *const argv[]);  // replace the process (NULL = same command line); returns only on failure

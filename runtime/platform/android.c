@@ -411,6 +411,12 @@ static void log_line(const char *line) {
     log_file_line(line);
 }
 
+// Called on a guest thread when evidence must reach the journal/crash ring before an imminent fault
+// (an async log_pump line may not be drained yet when the crash handler writes its section).
+void plat_log_sync(const char *line) {
+    log_line(line);
+}
+
 // ---- logcat: the runtime logs with fprintf(stderr), as on the desktop; a thread forwards the lines
 // LARECOMP_LOG_FILE=<absolute path>: every line also goes there (logcat drops lines when a debug frame logs thousands)
 static void *log_pump(void *arg) {
