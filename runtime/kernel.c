@@ -1356,6 +1356,10 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             extern bool vk_heap_place(uint64_t size);
             LOG("[kernel] SetHeapSize %llu MB\n", (unsigned long long)(size >> 20));
             vk_heap_place(size);
+            extern void rt_watch_heap_changed(void);
+            rt_watch_heap_changed();
+            extern void watch_arm(void);
+            watch_arm();
         }
 #endif
         x[0] = R_OK;

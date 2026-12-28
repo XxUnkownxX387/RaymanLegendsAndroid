@@ -101,10 +101,6 @@ typedef struct {
     uint8_t sink_used, sink_inputs, sink_input[6];
     Effect *fx;
     SDL_AudioStream *stream;
-    FILE *wav;
-    uint32_t wav_bytes;
-    uint64_t wav_end_ns;  // when the wav capture ends (0: no limit)
-    uint8_t wav_finalized;  // the header's size was patched (after the capture's end)
     uint32_t clip_frames, clipped;  // (the output's samples past full scale: render_frame)
     float peak;
     pthread_t thread;
@@ -1107,12 +1103,168 @@ static void apply_gain(SDL_AudioStream *st) {
     if (st && SDL_GetAudioStreamGain(st) != g) SDL_SetAudioStreamGain(st, g);
 }
 
-static void wav_header(FILE *f, uint32_t bytes) {
-    uint32_t h[11] = {0x46464952, 36 + bytes, 0x45564157, 0x20746d66, 16, 0x00020003, 48000, 48000 * 8,
-                      0x00200008, 0x61746164, bytes};
+// ---- WAV export of the final mix sent to the audio device.
+// Every SDL output stream (audren and audout) registers the same postmix callback. SDL invokes it with the final
+// F32 mix after stream and logical-device gain, at the device's actual rate and channel count. The capture session
+// belongs to the first stream whose callback carries a non-zero sample: an idle logical device feeding silence
+// (audren while a movie plays through audout, or the reverse) can then no longer claim the file. The shared file is
+// a 32-bit float WAVE (format tag 3) whose header is refreshed on every written buffer and capped at 20 seconds.
+typedef struct {
+    pthread_mutex_t lock;
+    FILE *file;
+    uint32_t rate, channels;
+    uint64_t bytes, max_bytes;
+    const void *owner;
+    bool finished;   // session closed by its cap/format change; reset only at audio_stop
+    bool logged_open_fail;
+} AudioWavTap;
+
+static AudioWavTap g_wav = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+static void wav_header(FILE *f, uint32_t rate, uint32_t channels, uint32_t bytes) {
+    uint32_t align = channels * 4u;
+    // RIFF/WAVE, fmt = 3 (IEEE float), 32 bits, then the data chunk size. All fields are little-endian.
+    uint32_t h[11] = {0x46464952, 36u + bytes, 0x45564157, 0x20746d66, 16,
+                      3u | (channels << 16), rate, rate * align, align | (32u << 16),
+                      0x61746164, bytes};
     fseek(f, 0, SEEK_SET);
     fwrite(h, 4, 11, f);
     fseek(f, 0, SEEK_END);
+}
+
+static void wav_close_session_locked(const char *reason) {
+    if (g_wav.file) {
+        wav_header(g_wav.file, g_wav.rate, g_wav.channels, (uint32_t)g_wav.bytes);
+        fflush(g_wav.file);
+        fclose(g_wav.file);
+        g_wav.file = NULL;
+        LOG("[audio-wav] capture finished reason=%s bytes=%llu spec=%uHz/%uch/f32\n", reason,
+            (unsigned long long)g_wav.bytes, g_wav.rate, g_wav.channels);
+    }
+    g_wav.finished = true;
+    g_wav.owner = NULL;
+}
+
+static void SDLCALL audio_wav_postmix(void *userdata, const SDL_AudioSpec *spec, float *buffer, int buflen) {
+    if (!spec || !buffer || buflen <= 0 || spec->freq <= 0 || spec->channels <= 0) return;
+    const void *self = userdata;
+    pthread_mutex_lock(&g_wav.lock);
+    if (g_wav.finished) {
+        pthread_mutex_unlock(&g_wav.lock);
+        return;
+    }
+    if (g_wav.owner && g_wav.owner != self) {
+        pthread_mutex_unlock(&g_wav.lock);
+        return;
+    }
+    if (!g_wav.owner) {
+        // Wait for a non-silent mix before choosing the owner (another logical device may be the audible one).
+        bool nonzero = false;
+        int nsamples = buflen / (int)sizeof(float);
+        for (int i = 0; i < nsamples; i++)
+            if (buffer[i] != 0.0f) { nonzero = true; break; }
+        if (!nonzero) {
+            pthread_mutex_unlock(&g_wav.lock);
+            return;
+        }
+        if (!g_wav.file) {
+            const char *path = getenv("LARECOMP_AUDIO_WAV");
+            if (!path || !*path) {
+                pthread_mutex_unlock(&g_wav.lock);
+                return;
+            }
+            FILE *f = fopen(path, "wb");
+            if (!f) {
+                if (!g_wav.logged_open_fail++) LOG("[audio-wav] cannot create %s\n", path);
+                pthread_mutex_unlock(&g_wav.lock);
+                return;
+            }
+            g_wav.file = f;
+            g_wav.rate = (uint32_t)spec->freq;
+            g_wav.channels = (uint32_t)spec->channels;
+            g_wav.bytes = 0;
+            uint64_t frame = (uint64_t)g_wav.channels * 4u;
+            g_wav.max_bytes = (uint64_t)g_wav.rate * 20u * frame;
+            wav_header(f, g_wav.rate, g_wav.channels, 0);
+            fflush(f);
+            LOG("[audio-wav] capture started path=%s spec=%uHz/%uch/f32 max=%llu bytes (20 s)\n", path,
+                g_wav.rate, g_wav.channels, (unsigned long long)g_wav.max_bytes);
+        } else if ((uint32_t)spec->freq != g_wav.rate || (uint32_t)spec->channels != g_wav.channels) {
+            LOG("[audio-wav] device format changed to %dHz/%dch while resuming: capture stopped at %uHz/%uch\n",
+                spec->freq, spec->channels, g_wav.rate, g_wav.channels);
+            wav_close_session_locked("format-change");
+            pthread_mutex_unlock(&g_wav.lock);
+            return;
+        } else {
+            LOG("[audio-wav] capture resumed by another stream at %u bytes\n", (unsigned)g_wav.bytes);
+        }
+        g_wav.owner = self;
+    }
+    if (!g_wav.file) {
+        pthread_mutex_unlock(&g_wav.lock);
+        return;
+    }
+    if ((uint32_t)spec->freq != g_wav.rate || (uint32_t)spec->channels != g_wav.channels) {
+        LOG("[audio-wav] device format changed to %dHz/%dch: capture stopped at %uHz/%uch\n",
+            spec->freq, spec->channels, g_wav.rate, g_wav.channels);
+        wav_close_session_locked("format-change");
+        pthread_mutex_unlock(&g_wav.lock);
+        return;
+    }
+    uint64_t frame = (uint64_t)g_wav.channels * 4u;
+    uint64_t size = ((uint64_t)buflen / frame) * frame;  // whole frames only
+    if (g_wav.bytes >= g_wav.max_bytes) {
+        wav_close_session_locked("20s");
+        pthread_mutex_unlock(&g_wav.lock);
+        return;
+    }
+    uint64_t remaining = g_wav.max_bytes - g_wav.bytes;
+    if (size > remaining) size = remaining;
+    if (size) {
+        fwrite(buffer, 1, (size_t)size, g_wav.file);
+        g_wav.bytes += size;
+        wav_header(g_wav.file, g_wav.rate, g_wav.channels, (uint32_t)g_wav.bytes);
+        fflush(g_wav.file);
+    }
+    if (g_wav.bytes >= g_wav.max_bytes) wav_close_session_locked("20s");
+    pthread_mutex_unlock(&g_wav.lock);
+}
+
+static void audio_wav_attach(SDL_AudioStream *stream) {
+    const char *path = getenv("LARECOMP_AUDIO_WAV");
+    if (!path || !*path || !stream) return;
+    SDL_AudioDeviceID dev = SDL_GetAudioStreamDevice(stream);
+    if (!dev) {
+        LOG("[audio-wav] postmix attach skipped: stream has no device (%s)\n", SDL_GetError());
+        return;
+    }
+    if (!SDL_SetAudioPostmixCallback(dev, audio_wav_postmix, stream))
+        LOG("[audio-wav] postmix attach failed on device %u: %s\n", (unsigned)dev, SDL_GetError());
+    else
+        LOG("[audio-wav] postmix attached to device %u (%s)\n", (unsigned)dev, path);
+}
+
+static void audio_wav_detach(SDL_AudioStream *stream) {
+    if (!stream) return;
+    SDL_AudioDeviceID dev = SDL_GetAudioStreamDevice(stream);
+    if (dev) SDL_SetAudioPostmixCallback(dev, NULL, NULL);
+    pthread_mutex_lock(&g_wav.lock);
+    if (g_wav.owner == stream) g_wav.owner = NULL;
+    pthread_mutex_unlock(&g_wav.lock);
+}
+
+// Called by audio_stop after every stream is stopped and detached: closes the share and resets the session so a
+// later boot can write its own export.
+static void audio_wav_stop_all(void) {
+    pthread_mutex_lock(&g_wav.lock);
+    if (g_wav.file) wav_close_session_locked("audio-stop");
+    g_wav.file = NULL;
+    g_wav.rate = g_wav.channels = 0;
+    g_wav.bytes = g_wav.max_bytes = 0;
+    g_wav.owner = NULL;
+    g_wav.finished = false;
+    g_wav.logged_open_fail = false;
+    pthread_mutex_unlock(&g_wav.lock);
 }
 
 static void *renderer_tick(void *arg) {
@@ -1168,17 +1320,6 @@ static void *renderer_tick(void *arg) {
             SDL_PutAudioStreamData(r->stream, out, frame_bytes);
             sec_put_frames += N;
             sec_put_calls++;
-        }
-        if (r->wav && r->state == 0) {
-            if (mono_ns() < r->wav_end_ns) {
-                fwrite(out, 1, frame_bytes, r->wav);
-                r->wav_bytes += frame_bytes;
-                wav_header(r->wav, r->wav_bytes);  // en-tête mis à jour régulièrement (taille des données écrites)
-                fflush(r->wav);
-            } else if (!r->wav_finalized) {  // the 20 s capture is over: patch the header's size once
-                r->wav_finalized = 1;
-                wav_header(r->wav, r->wav_bytes);
-            }
         }
         if (mono_ns() - diag.last_ns >= 1000000000ull) {
             char extra[256];
@@ -1504,20 +1645,13 @@ static void request_update(Renderer *r, IpcReq *req, IpcResp *resp) {
 }
 
 static void renderer_open_output(Renderer *r) {
-    if (getenv("LARECOMP_AUDIO_WAV")) {
-        r->wav = fopen(getenv("LARECOMP_AUDIO_WAV"), "wb");
-        if (r->wav) {
-            wav_header(r->wav, 0);
-            // the export option records 20 s of PCM (the renderer output), then stops
-            r->wav_end_ns = mono_ns() + 20ull * 1000000000ull;
-        }
-    }
     if (getenv("LARECOMP_NO_AUDIO") && strcmp(getenv("LARECOMP_NO_AUDIO"), "0")) return;
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { LOG("[audren] SDL audio init failed: %s\n", SDL_GetError()); return; }
     SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, (int)r->sample_rate};
     r->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
     if (!r->stream) { LOG("[audren] SDL audio open failed: %s\n", SDL_GetError()); return; }
     if (getenv("LARECOMP_AUDIO_GAIN")) SDL_SetAudioStreamGain(r->stream, (float)atof(getenv("LARECOMP_AUDIO_GAIN")));
+    audio_wav_attach(r->stream);
     SDL_ResumeAudioStreamDevice(r->stream);
 }
 
@@ -1633,8 +1767,6 @@ typedef struct AudioOut {
     uint32_t rate, channels, state;
     uint64_t tags[64], sizes[64], datas[64];
     SDL_AudioStream *stream;
-    FILE *wav;
-    uint32_t wav_bytes;
     int queued, released_n;
     uint64_t released[64];
     uint32_t ev_r, ev_w;
@@ -1662,8 +1794,10 @@ static void audio_track(Renderer *r, AudioOut *a) {
 static void audout_free(AudioOut *a) {
     a->quit = true;
     pthread_join(a->thread, NULL);
-    if (a->stream) SDL_DestroyAudioStream(a->stream);
-    if (a->wav) fclose(a->wav);
+    if (a->stream) {
+        audio_wav_detach(a->stream);
+        SDL_DestroyAudioStream(a->stream);
+    }
     free(a);
 }
 
@@ -1692,8 +1826,10 @@ void audio_stop(void) {
         if (r) {
             r->quit = true;
             pthread_join(r->thread, NULL);
-            if (r->stream) SDL_DestroyAudioStream(r->stream);
-            if (r->wav) { wav_header(r->wav, r->wav_bytes); fclose(r->wav); }
+            if (r->stream) {
+                audio_wav_detach(r->stream);
+                SDL_DestroyAudioStream(r->stream);
+            }
             for (uint32_t m = 0; m < r->nmix; m++) free(r->mix[m].buf);
             for (uint32_t k = 0; k < r->splitters; k++) free(r->spl[k].ids);
             for (uint32_t k = 0; k < r->effects; k++) free(r->fx[k].lm.delay), r3_free(r->fx[k].r3);
@@ -1705,6 +1841,7 @@ void audio_stop(void) {
         }
         if (g_outs[i]) { audout_free(g_outs[i]); g_outs[i] = NULL; n++; }
     }
+    audio_wav_stop_all();
     if (n) LOG("[audio] reboot: %d outputs closed\n", n);
 }
 RT_ON_RESET(audio_reset) { audio_stop(); }
@@ -1755,7 +1892,6 @@ static void *audout_thread(void *arg) {
             struct timespec ts = {(time_t)(ns / 1000000000ull), (long)(ns % 1000000000ull)};
             nanosleep(&ts, NULL);
         }
-        if (a->wav && data) { fwrite((const void *)(uintptr_t)data, 1, size, a->wav); a->wav_bytes += (uint32_t)size; }
         if (a->stream && mono_ns() - diag.last_ns >= 1000000000ull) {
             char extra[256];
             snprintf(extra, sizeof extra, "audout[put=%llufr(%llucalls) drain_stalls=%u rate=%uHz ch=%u]",
@@ -1857,12 +1993,12 @@ SERVICE("audout:u", audout_u) {
         a->state = 1;
         pthread_mutex_init(&a->lock, NULL);
         a->event = kernel_create_event_pair(&a->ev_w, &a->ev_r);
-        if (getenv("LARECOMP_AUDOUT_WAV")) a->wav = fopen(getenv("LARECOMP_AUDOUT_WAV"), "wb");
         if (!(getenv("LARECOMP_NO_AUDIO") && strcmp(getenv("LARECOMP_NO_AUDIO"), "0")) && SDL_InitSubSystem(SDL_INIT_AUDIO)) {
             SDL_AudioSpec spec = {SDL_AUDIO_S16, (int)a->channels, (int)a->rate};
             a->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
             if (a->stream) {
                 if (getenv("LARECOMP_AUDIO_GAIN")) SDL_SetAudioStreamGain(a->stream, (float)atof(getenv("LARECOMP_AUDIO_GAIN")));
+                audio_wav_attach(a->stream);
                 SDL_ResumeAudioStreamDevice(a->stream);
             }
         }

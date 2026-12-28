@@ -2,9 +2,14 @@
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#endif
 #ifndef _WIN32
 #include <dlfcn.h>
 #endif
@@ -399,6 +404,160 @@ void rt_brk(Cpu *c, uint32_t imm, uint64_t pc) {
 }
 
 // ---- crash reporting
+int g_fault_wnr = -1;  // (set by the platform's handler when it knows: 1 a write, 0 a read)
+
+// Targeted write monitor for the Rayman main target 0x340127878 (canonical window; runtime address HEAP_BASE +
+// 0x127878 on Android / HEAP_BASE + 0x127878 on desktop). The containing 4 KB page is made read-only; the first
+// write faults, logs pc / symbol / thread / guest stack, then reopens the page RW and lets the store retry. The next
+// input frame re-arms it (watch_arm is also called at boot). Report only: no assumption is made about the value.
+#define TWATCH_HEAP_OFF 0x127878ull
+#define TWATCH_PAGE_SIZE 4096ull
+#define TWATCH_TARGET_LEN 8ull
+static uint64_t g_twatch_addr, g_twatch_page;
+static volatile int g_twatch_armed;
+static int g_twatch_announced;
+static uint64_t g_twatch_hits;
+static char g_twatch_seen[64][96];
+static int g_twatch_nseen;
+
+// SetHeapSize may remap HEAP_BASE over the guest window (vk_heap_place): the fresh mapping is RW and forgets the
+// read-only protection, so the watcher must be armed again afterwards.
+void rt_watch_heap_changed(void) { __atomic_store_n(&g_twatch_armed, 0, __ATOMIC_RELEASE); }
+
+RT_ON_RESET(twatch_reset) {
+    g_twatch_armed = 0;
+    g_twatch_announced = 0;
+    g_twatch_addr = g_twatch_page = 0;
+    g_twatch_hits = 0;
+    g_twatch_nseen = 0;
+}
+
+static void twatch_emit(const char *line) {
+#ifdef __ANDROID__
+    plat_log_sync(line);
+#else
+    fprintf(stderr, "%s\n", line);
+#endif
+}
+
+static void twatch_sym(uint64_t pc, char *out, size_t cap, uint64_t *off) {
+    const char *s = NULL;
+    uint64_t po = 0;
+    if (off) *off = 0;
+    if (pc >= GUEST_LO && pc < GUEST_HI) {
+        s = loader_symbol_at(pc, &po);
+        if (s) {
+            if (off) *off = po;
+            snprintf(out, cap, "%s", s);
+            return;
+        }
+    }
+    s = host_sym(pc, &po);
+    if (off) *off = po;
+    snprintf(out, cap, "%s", s ? s : "?");
+}
+
+static void twatch_arm(void) {
+    const uint64_t a = HEAP_BASE + TWATCH_HEAP_OFF;
+    const uint64_t page = a & ~(TWATCH_PAGE_SIZE - 1);
+    if (__atomic_load_n(&g_twatch_armed, __ATOMIC_ACQUIRE) && g_twatch_page == page) return;
+    int r = plat_protect(page, TWATCH_PAGE_SIZE, PLAT_PROT_READ);
+    if (r != 0) {
+        static int logged;
+        if (logged++ < 4) {
+            char line[256];
+            snprintf(line, sizeof line, "[twatch] arm failed: target=0x340127878 host=%#llx page=%#llx err=%d",
+                     (unsigned long long)a, (unsigned long long)page, r);
+            twatch_emit(line);
+        }
+        return;
+    }
+    g_twatch_addr = a;
+    g_twatch_page = page;
+    __atomic_store_n(&g_twatch_armed, 1, __ATOMIC_RELEASE);
+    if (!g_twatch_announced) {
+        g_twatch_announced = 1;
+        char name[24] = "?";
+        long tid = 0;
+#if defined(__linux__)
+        prctl(PR_GET_NAME, name, 0, 0, 0);
+        tid = (long)syscall(SYS_gettid);
+#endif
+        char line[384];
+        snprintf(line, sizeof line,
+                 "[twatch] write monitor ACTIVE target=0x340127878 host=%#llx page=%#llx len=%llu prot=READ "
+                 "thread=\"%s\" tid=%ld",
+                 (unsigned long long)a, (unsigned long long)page, (unsigned long long)TWATCH_TARGET_LEN,
+                 name, tid);
+        twatch_emit(line);
+    }
+}
+
+static bool twatch_fault(uint64_t fa, uint64_t pc) {
+    if (!__atomic_load_n(&g_twatch_armed, __ATOMIC_ACQUIRE)) return false;
+    const uint64_t page = g_twatch_page, a = g_twatch_addr;
+    if (!page || (fa & ~(TWATCH_PAGE_SIZE - 1)) != page) return false;
+    // Reopen the page so the faulting access can be retried, then disarm until the next watch_arm (input frame).
+    plat_protect(page, TWATCH_PAGE_SIZE, PLAT_PROT_RW);
+    plat_write_prepare(a, TWATCH_TARGET_LEN);
+    __atomic_store_n(&g_twatch_armed, 0, __ATOMIC_RELEASE);
+    if (fa < a || fa >= a + TWATCH_TARGET_LEN || g_fault_wnr == 0) return true;  // neighbour on the page / known read
+
+    const uint64_t hit = __atomic_add_fetch(&g_twatch_hits, 1, __ATOMIC_RELAXED);
+    KThread *kt = kernel_current_thread();
+    Cpu *gc = kernel_current_cpu();
+    char name[24] = "?";
+    long tid = 0;
+#if defined(__linux__)
+    prctl(PR_GET_NAME, name, 0, 0, 0);
+    tid = (long)syscall(SYS_gettid);
+#endif
+    char ps[64], ls[64];
+    uint64_t po = 0, lo = 0;
+    twatch_sym(pc, ps, sizeof ps, &po);
+    uint64_t glr = gc ? gc->x[30] : 0;
+    twatch_sym(glr, ls, sizeof ls, &lo);
+    char key[96];
+    snprintf(key, sizeof key, "%llx/%llx/%lx/%llu", (unsigned long long)pc, (unsigned long long)glr,
+             tid, (unsigned long long)(kt ? kt->id : 0));
+    bool seen = false;
+    for (int i = 0; i < g_twatch_nseen; i++) seen |= !strcmp(g_twatch_seen[i], key);
+    if (seen && hit > 16) return true;  // (same site, already logged: don't flood the journal)
+    if (!seen && g_twatch_nseen < 64) snprintf(g_twatch_seen[g_twatch_nseen++], 96, "%s", key);
+    uint32_t oldv = 0;
+    if (a >= GUEST_LO && a + sizeof oldv <= GUEST_HI) oldv = *(const volatile uint32_t *)(uintptr_t)a;
+    char line[768];
+    snprintf(line, sizeof line,
+             "[twatch] WRITE target=0x340127878 host=%#llx fa=%#llx hit=%llu old=0x%08x pc=%#llx sym=%s+%#llx "
+             "lr=%#llx lrsym=%s+%#llx thread=\"%s\" tid=%ld kthread=%llu/0x%x sp=%#llx fp=%#llx",
+             (unsigned long long)a, (unsigned long long)fa, (unsigned long long)hit, oldv,
+             (unsigned long long)pc, ps, (unsigned long long)po,
+             (unsigned long long)glr, ls, (unsigned long long)lo,
+             name, tid, (unsigned long long)(kt ? kt->id : 0), kt ? kt->handle : 0,
+             (unsigned long long)(gc ? gc->sp : 0), (unsigned long long)(gc ? gc->x[29] : 0));
+    twatch_emit(line);
+    char stack[768];
+    size_t used = (size_t)snprintf(stack, sizeof stack, "[twatch]   stack: lr=%#llx", (unsigned long long)glr);
+    uint64_t fp = gc ? gc->x[29] : 0;
+    int nf = 0;
+    for (; nf < 16 && fp >= GUEST_LO && fp <= GUEST_HI - 16 && !(fp & 7); nf++) {
+        uint64_t next = *(const uint64_t *)(uintptr_t)fp;
+        uint64_t ret = *(const uint64_t *)(uintptr_t)(fp + 8);
+        char fs[96];
+        uint64_t fo = 0;
+        twatch_sym(ret, fs, sizeof fs, &fo);
+        if (used < sizeof stack - 1) {
+            int w = snprintf(stack + used, sizeof stack - used, " #%d:%#llx(%s+%#llx)", nf,
+                             (unsigned long long)ret, fs, (unsigned long long)fo);
+            if (w > 0 && (size_t)w < sizeof stack - used) used += (size_t)w;
+        }
+        if (next <= fp) break;
+        fp = next;
+    }
+    if (!nf && used < sizeof stack - 1) snprintf(stack + used, sizeof stack - used, " (none readable)");
+    twatch_emit(stack);
+    return true;
+}
 
 // Debug data watchpoint: the page is protected; accesses in [lo, hi) are attributed to the host
 // function (f_<guest addr>) doing them, then the page is reopened until the next re-arm.
@@ -416,6 +575,7 @@ static void *watch_thread(void *a) {
 }
 void rt_range_watch(uint64_t lo, uint64_t hi);
 void watch_arm(void) {
+    twatch_arm();
     {   // LARECOMP_WATCH_READ_ADDR=<hex>:<len>[+<hex>:<len>...]: read watch over those guest bytes (rt_range_watch)
         static int done;
         const char *e = getenv("LARECOMP_WATCH_READ_ADDR");
@@ -485,7 +645,6 @@ void rt_range_watch(uint64_t lo, uint64_t hi) {
         pthread_create(&t, NULL, range_watch_thread, NULL);
     }
 }
-int g_fault_wnr = -1;  // (set by the platform's handler when it knows: 1 a write, 0 a read)
 static bool range_watch_fault(uint64_t fa, uint64_t pc) {
     int r = -1;
     for (int i = 0; i < rw_n; i++)
@@ -527,6 +686,7 @@ static bool range_watch_fault(uint64_t fa, uint64_t pc) {
 }
 
 bool rt_fault_watch(uint64_t fa, uint64_t pc) {
+    if (twatch_fault(fa, pc)) return true;
     if (range_watch_fault(fa, pc)) return true;
     if (!watch_page || fa < watch_page || fa >= watch_page + PLAT_PAGE) return false;
     if (fa >= g_watch_lo && fa < g_watch_hi) {

@@ -238,6 +238,7 @@ static void boot(const char *root) {
     kernel_init();
     if (!native_on()) dispatch_init();
     native_prepare();
+    { extern void watch_arm(void); watch_arm(); }  // targeted write monitor active from boot
 
     uint32_t stack_size = 0x100000;
     int prio = 44;

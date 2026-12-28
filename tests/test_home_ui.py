@@ -131,18 +131,18 @@ class HomeUiTests(unittest.TestCase):
             "nativeStart",
             "nativeStop",
             'System.loadLibrary("rl_runtime")',
-            "SurfaceHolder.Callback",
         ):
             self.assertIn(token, main)
         bridge = read(BRIDGE)
         self.assertIn("Java_com_raylegends_beta_MainActivity_nativeStart", bridge)
         self.assertIn("Java_com_raylegends_beta_MainActivity_nativeStop", bridge)
 
-    def test_orange_engine_is_not_started_on_launch(self) -> None:
+    def test_diagnostic_does_not_launch_vulkan_surface(self) -> None:
         main = read(MAIN)
-        self.assertIn("if (currentScreen == Screen.DIAGNOSTIC) startNative(holder.surface)", main)
+        for token in ("SurfaceView", "SurfaceHolder", "startNative", "surfaceCreated", "surfaceDestroyed"):
+            self.assertNotIn(token, main)
         onCreate = main.split("override fun onCreate", 1)[1].split("private fun show", 1)[0]
-        self.assertNotIn("startNative(", onCreate)
+        self.assertNotIn("nativeStart(", onCreate)
         self.assertIn("background.visibility = if (target == Screen.DIAGNOSTIC) View.GONE", main)
 
     def test_screens_and_navigation_exist(self) -> None:

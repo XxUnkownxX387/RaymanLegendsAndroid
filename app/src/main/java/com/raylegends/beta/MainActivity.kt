@@ -20,8 +20,6 @@ import android.os.Looper
 import android.system.Os
 import android.provider.Settings
 import android.view.Surface
-import android.view.SurfaceHolder
-import android.view.SurfaceView
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -45,10 +43,11 @@ import com.raylegends.beta.ui.Ui
  *
  * L'activité ne contient toujours aucune logique de jeu. Elle héberge :
  * - les écrans d'accueil, d'information et de paramètres (vues Android natives) ;
- * - un diagnostic Vulkan explicite qui réutilise le pont JNI existant
- *   (`nativeStart` / `nativeStop`) sans changer `librl_runtime.so`.
+ * - un diagnostic sans vue de surface ni lancement Vulkan : export du journal et retour ;
+ *   le pont JNI existant (`nativeStart` / `nativeStop`) reste déclaré sans changer
+ *   `librl_runtime.so`.
  */
-class MainActivity : Activity(), SurfaceHolder.Callback {
+class MainActivity : Activity() {
 
     private lateinit var ui: Ui
     private lateinit var store: SettingsStore
@@ -62,7 +61,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private val buildHandler = Handler(Looper.getMainLooper())
     private var buildPolling = false
 
-    private var nativeRunning = false
     private var backCallback: Any? = null
 
     private var versionName = "0.1.0-m1"
@@ -144,8 +142,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             Screen.HOME -> 0f
             Screen.DIAGNOSTIC -> 0f
         }
-        if (target != Screen.DIAGNOSTIC) stopNative()
-
         val next = when (target) {
             Screen.HOME -> Screens.home(
                 this, ui, versionLine, store.animations,
@@ -406,7 +402,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun quit() {
-        stopNative()
         finishAndRemoveTask()
     }
 
@@ -447,16 +442,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun buildDiagnostic(): View {
         val frame = FrameLayout(this)
         frame.setBackgroundColor(Color.BLACK)
-
-        val surface = SurfaceView(this)
-        surface.holder.addCallback(this)
-        frame.addView(
-            surface,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-            ),
-        )
         frame.addView(
             Screens.diagnosticOverlay(this, ui, ::goBack, ::exportDiagnosticLog),
             FrameLayout.LayoutParams(
@@ -465,30 +450,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             ),
         )
         return frame
-    }
-
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        if (currentScreen == Screen.DIAGNOSTIC) startNative(holder.surface)
-    }
-
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        // La recréation de swapchain est gérée côté natif (VK_ERROR_OUT_OF_DATE_KHR).
-    }
-
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
-        stopNative()
-    }
-
-    private fun startNative(surface: Surface) {
-        if (nativeRunning) return
-        nativeRunning = true
-        nativeStart(surface)
-    }
-
-    private fun stopNative() {
-        if (!nativeRunning) return
-        nativeRunning = false
-        nativeStop()
     }
 
     // ------------------------------------------------------------- Réglages
@@ -560,7 +521,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         stopBuildPolling()
-        stopNative()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             (backCallback as? OnBackInvokedCallback)?.let {
                 onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it)
