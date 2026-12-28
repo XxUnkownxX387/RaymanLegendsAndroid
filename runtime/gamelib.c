@@ -31,6 +31,13 @@ void gamelib_expected_id(const char *game_dir, char *out, size_t cap) {
     snprintf(out, cap, "%s%s", GAMELIB_ID, suffix);
 }
 
+// The base id (GAMELIB_ID, no code-mod suffix) a library for any game_dir must have.
+const char *gamelib_base_id(void) {
+    static char id[128];
+    gamelib_expected_id(NULL, id, sizeof id);
+    return id;
+}
+
 // The library's id file (<library>.id, written next to it by the build): its GAMELIB_ID, read without loading it.
 static bool id_matches(const char *lib, const char *game_dir) {
     char path[1100], id[128] = {0};

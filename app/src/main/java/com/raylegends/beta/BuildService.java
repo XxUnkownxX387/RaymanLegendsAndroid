@@ -121,7 +121,32 @@ public class BuildService extends Service {
         File res = new File(c.getFilesDir(), "res");
         File lib = new File(res, "raymangame.so");
         File id = new File(res, "raymangame.so.id");
-        return lib.isFile() && lib.length() > 0 && id.isFile() && id.length() > 0;
+        if (!(lib.isFile() && lib.length() > 0 && id.isFile() && id.length() > 0)) return false;
+        // The stored id must match this app's expected id: a library built for another
+        // version is not usable, so the app offers the build screen instead.
+        String expected;
+        try {
+            expected = expectedGameLibId();
+        } catch (UnsatisfiedLinkError e) {
+            return true;  // native indisponible : on ne peut pas vérifier
+        }
+        if (expected == null) return true;
+        String actual = readId(id);
+        return expected.equals(actual);
+    }
+
+    private static String readId(File id) {
+        try {
+            StringBuilder sb = new StringBuilder();
+            try (InputStream in = new FileInputStream(id)) {
+                byte[] buf = new byte[128];
+                int n;
+                while ((n = in.read(buf)) > 0) sb.append(new String(buf, 0, n, java.nio.charset.StandardCharsets.US_ASCII));
+            }
+            return sb.toString().trim();
+        } catch (IOException | SecurityException e) {
+            return null;
+        }
     }
 
     /** Les 512 derniers Kio du journal de construction (vide s'il n'existe pas encore). */
@@ -590,4 +615,6 @@ public class BuildService extends Service {
 
     private static native String nativeBuild(
             String gameDir, String genDir, String nativeLibDir, String internalDir, int jobs);
+
+    private static native String expectedGameLibId();
 }

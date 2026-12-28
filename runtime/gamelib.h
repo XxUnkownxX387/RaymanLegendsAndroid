@@ -61,6 +61,8 @@ const GameLibTables *gamelib_tables(void);
 bool gamelib_present(const char *game_dir);
 // The id (<library>.id) a library for game_dir must have: GAMELIB_ID plus the code mods' fingerprint, if any
 void gamelib_expected_id(const char *game_dir, char *out, size_t cap);
+// The base id (GAMELIB_ID, no code-mod suffix).
+const char *gamelib_base_id(void);
 
 #ifdef __cplusplus
 }

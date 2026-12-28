@@ -835,6 +835,15 @@ static char *jni_dup_utf(JNIEnv *env, jstring s) {
     return copy;
 }
 
+extern const char *gamelib_base_id(void);  // runtime/gamelib.h
+
+JNIEXPORT jstring JNICALL Java_com_raylegends_beta_BuildService_expectedGameLibId(
+        JNIEnv *env, jclass cls) {
+    const char *id = gamelib_base_id();
+    if (!id) return NULL;
+    return (*env)->NewStringUTF(env, id);
+}
+
 JNIEXPORT jstring JNICALL Java_com_raylegends_beta_BuildService_nativeBuild(
         JNIEnv *env, jclass cls, jstring jgame, jstring jgen, jstring jlib, jstring jinternal, jint jobs) {
     char *game = jni_dup_utf(env, jgame), *gen = jni_dup_utf(env, jgen);

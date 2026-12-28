@@ -543,6 +543,7 @@ class MainActivity : Activity() {
 
         init {
             System.loadLibrary("rl_runtime")
+            System.loadLibrary("main")
         }
     }
 }
