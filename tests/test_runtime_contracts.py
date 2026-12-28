@@ -46,8 +46,15 @@ class WriteMonitorTests(unittest.TestCase):
         self.assertIn("plat_protect(page, TWATCH_PAGE_SIZE, PLAT_PROT_RW)", dispatch)
         self.assertIn("plat_write_prepare(a, TWATCH_TARGET_LEN)", dispatch)
         android = read(ANDROID)
-        self.assertIn("if (rt_fault_watch(fa, pc)) return;", android)
-        self.assertLess(android.index("if (rt_fault_watch(fa, pc)) return;"), android.index("if (sig == SIGSEGV && wt_fault(fa)) return;"))
+        self.assertIn("if (rt_fault_watch(fa, pc, uc)) return;", android)
+        self.assertLess(android.index("if (rt_fault_watch(fa, pc, uc)) return;"), android.index("if (sig == SIGSEGV && wt_fault(fa)) return;"))
+
+    def test_watcher_emulates_store_and_keeps_page_read_only(self) -> None:
+        dispatch = read(DISPATCH)
+        self.assertIn("static bool twatch_emulate_store(ucontext_t *uc, uint64_t pc, uint64_t fa)", dispatch)
+        self.assertIn("pwrite(fd, buf, (size_t)size, off)", dispatch)
+        self.assertIn("uc->uc_mcontext.pc = pc + 4;", dispatch)
+        self.assertIn("bool emulated = uc && twatch_emulate_store(uc, pc, fa);", dispatch)
 
     def test_watcher_rearmed_after_set_heap_size_remap(self) -> None:
         kernel = read(KERNEL)
@@ -96,6 +103,14 @@ class AndroidGameLibStorageTests(unittest.TestCase):
         self.assertIn("\"%s.id\", dst", pair)
         self.assertIn("copy_temp(src, stmp) && copy_temp(sid, dtmp)", pair)
         self.assertIn("rename(stmp, dst) == 0 && rename(dtmp, did) == 0", pair)
+
+
+class ExportTwatchTests(unittest.TestCase):
+    def test_export_keeps_twatch_lines(self) -> None:
+        main = read(REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "raylegends" / "beta" / "MainActivity.kt")
+        self.assertIn("val twatchLines = mutableListOf<String>()", main)
+        self.assertIn("if (line.trim().startsWith(\"[twatch]\")) twatchLines.add(line)", main)
+        self.assertIn("writer.write(\"\\n===== TWATCH =====\\n\")", main)
 
 
 if __name__ == "__main__":

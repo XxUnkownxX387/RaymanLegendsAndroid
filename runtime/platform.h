@@ -76,7 +76,7 @@ void plat_print_backtrace(void);
 void plat_fatal_notice(void);  // a fatal error is about to end the process: tell the user (Windows release: message box)
 void plat_crash_handler_install(void);  // per thread where the OS needs it (alternate signal stack)
 // Called by the crash handler (runtime/dispatch.c): true = fault handled (watchpoint), resume.
-bool rt_fault_watch(uint64_t fault_addr, uint64_t host_pc);
+bool rt_fault_watch(uint64_t fault_addr, uint64_t host_pc, void *uc);
 void rt_fault_report(const char *what, uint64_t fault_addr, uint64_t host_pc, uint64_t host_lr) __attribute__((noreturn));
 
 // ---- device state for the performance overlay (runtime/ui/perf_overlay.mm); -1 / 0 where unknown

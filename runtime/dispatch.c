@@ -6,6 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/ucontext.h>
+#include <fcntl.h>
+#endif
 #if defined(__linux__)
 #include <sys/prctl.h>
 #include <sys/syscall.h>
@@ -407,9 +411,11 @@ void rt_brk(Cpu *c, uint32_t imm, uint64_t pc) {
 int g_fault_wnr = -1;  // (set by the platform's handler when it knows: 1 a write, 0 a read)
 
 // Targeted write monitor for the Rayman main target 0x340127878 (canonical window; runtime address HEAP_BASE +
-// 0x127878 on Android / HEAP_BASE + 0x127878 on desktop). The containing 4 KB page is made read-only; the first
-// write faults, logs pc / symbol / thread / guest stack, then reopens the page RW and lets the store retry. The next
-// input frame re-arms it (watch_arm is also called at boot). Report only: no assumption is made about the value.
+// 0x127878 on Android / HEAP_BASE + 0x127878 on desktop). The containing 4 KB page is made read-only. A store to
+// the page faults; the faulting instruction is emulated (its source register's value is written at the fault
+// address through /proc/self/mem, which bypasses the page protection) and skipped, so the page stays
+// read-only: every later write to it is seen again, without a disarm/rearm window. Report only: no assumption
+// is made about the value.
 #define TWATCH_HEAP_OFF 0x127878ull
 #define TWATCH_PAGE_SIZE 4096ull
 #define TWATCH_TARGET_LEN 8ull
@@ -493,14 +499,49 @@ static void twatch_arm(void) {
     }
 }
 
-static bool twatch_fault(uint64_t fa, uint64_t pc) {
+// Emulate a store instruction whose target faults on a read-only page: write the
+// source register's value at the fault address (through /proc/self/mem, which
+// bypasses the page's protection) and skip the faulting instruction (4 bytes).
+// Only the simple store forms with an immediate offset are handled; the rest
+// fall back to the reopen/retry path.
+static bool twatch_emulate_store(ucontext_t *uc, uint64_t pc, uint64_t fa) {
+    uint32_t in;
+    if (pc < 0x10000 || (pc & 3)) return false;
+    memcpy(&in, (const void *)(uintptr_t)pc, sizeof in);
+    uint32_t top = in & 0xFC000000u;
+    int size;
+    if (top == 0xB8000000u) size = 4;
+    else if (top == 0xF8000000u) size = 8;
+    else if (top == 0x3C000000u) size = 16;
+    else return false;
+    int rt = in & 0x1f;
+    if (rt > 30) return false;
+    uint64_t val = uc->uc_mcontext.regs[rt];
+    uint8_t buf[16];
+    for (int i = 0; i < size; i++) buf[i] = (uint8_t)(val >> (8 * i));
+    int fd = open("/proc/self/mem", O_RDWR);
+    if (fd < 0) return false;
+    off_t off = (off_t)fa;
+    ssize_t w = pwrite(fd, buf, (size_t)size, off);
+    close(fd);
+    if (w != (ssize_t)size) return false;
+    uc->uc_mcontext.pc = pc + 4;
+    return true;
+}
+
+static bool twatch_fault(ucontext_t *uc, uint64_t fa, uint64_t pc) {
     if (!__atomic_load_n(&g_twatch_armed, __ATOMIC_ACQUIRE)) return false;
     const uint64_t page = g_twatch_page, a = g_twatch_addr;
     if (!page || (fa & ~(TWATCH_PAGE_SIZE - 1)) != page) return false;
-    // Reopen the page so the faulting access can be retried, then disarm until the next watch_arm (input frame).
-    plat_protect(page, TWATCH_PAGE_SIZE, PLAT_PROT_RW);
-    plat_write_prepare(a, TWATCH_TARGET_LEN);
-    __atomic_store_n(&g_twatch_armed, 0, __ATOMIC_RELEASE);
+    // Emulate the store through /proc/self/mem and skip the faulting instruction: the page
+    // stays read-only, so every later write to it is seen again (no disarm/rearm window).
+    bool emulated = uc && twatch_emulate_store(uc, pc, fa);
+    if (!emulated) {
+        // Reopen the page so the faulting access can be retried, then disarm until the next watch_arm (input frame).
+        plat_protect(page, TWATCH_PAGE_SIZE, PLAT_PROT_RW);
+        plat_write_prepare(a, TWATCH_TARGET_LEN);
+        __atomic_store_n(&g_twatch_armed, 0, __ATOMIC_RELEASE);
+    }
     if (fa < a || fa >= a + TWATCH_TARGET_LEN || g_fault_wnr == 0) return true;  // neighbour on the page / known read
 
     const uint64_t hit = __atomic_add_fetch(&g_twatch_hits, 1, __ATOMIC_RELAXED);
@@ -685,8 +726,8 @@ static bool range_watch_fault(uint64_t fa, uint64_t pc) {
     return true;
 }
 
-bool rt_fault_watch(uint64_t fa, uint64_t pc) {
-    if (twatch_fault(fa, pc)) return true;
+bool rt_fault_watch(uint64_t fa, uint64_t pc, void *uc) {
+    if (twatch_fault((ucontext_t *)uc, fa, pc)) return true;
     if (range_watch_fault(fa, pc)) return true;
     if (!watch_page || fa < watch_page || fa >= watch_page + PLAT_PAGE) return false;
     if (fa >= g_watch_lo && fa < g_watch_hi) {

@@ -1186,7 +1186,7 @@ static void crash_handler(int sig, siginfo_t *si, void *ctx) {
         for (int i = 0; i < 64 && h->magic && h->size; i++, h = (struct _aarch64_ctx *)((char *)h + h->size))
             if (h->magic == ESR_MAGIC) { g_fault_wnr = (int)((((struct esr_context *)h)->esr >> 6) & 1); break; }
     }
-    if (rt_fault_watch(fa, pc)) return;  // (debugging watches first: a watched page may be write-tracked too)
+    if (rt_fault_watch(fa, pc, uc)) return;  // (debugging watches first: a watched page may be write-tracked too)
     {   // (the null page read: zero, above)
         extern int g_fault_wnr;
         if (sig == SIGSEGV && pc < 0x10000 && null_call_native(uc, pc)) return;  // (a jump to a null function pointer)
