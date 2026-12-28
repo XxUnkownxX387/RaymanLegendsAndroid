@@ -52,45 +52,111 @@ static bool exists(const char *p) {
 }
 
 #ifdef __ANDROID__
+#include <errno.h>
 #include <sys/stat.h>
-static bool copy_to(const char *from, const char *to) {
+
+// Internal-only load: shared storage is mounted noexec and its paths aren't in the app's linker namespace.
+static bool internal_game_lib(const char *game_dir, char *out, size_t cap) {
+    if (rt_version_game_lib(rt_game_dir_version(game_dir), out, cap)) return true;
+    char exe[1024];
+    if (!plat_exe_path(exe, sizeof exe)) return false;
+    char *sl = strrchr(exe, '/');
+    if (!sl) return false;
+    *sl = 0;
+    return (size_t)snprintf(out, cap, "%s/%s", exe, GAMELIB_NAME) < cap;
+}
+
+// Exact comparison: a rebuilt library may keep the same size/mtime (archive copy, adb sync, ...).
+static bool same_contents(const char *a, const char *b) {
+    struct stat sa, sb;
+    if (stat(a, &sa) != 0 || stat(b, &sb) != 0) return false;
+    if (!S_ISREG(sa.st_mode) || !S_ISREG(sb.st_mode) || sa.st_size != sb.st_size) return false;
+    FILE *fa = fopen(a, "rb"), *fb = fopen(b, "rb");
+    if (!fa || !fb) {
+        if (fa) fclose(fa);
+        if (fb) fclose(fb);
+        return false;
+    }
+    static char ba[1 << 16], bb[1 << 16];
+    bool same = true;
+    for (;;) {
+        size_t na = fread(ba, 1, sizeof ba, fa), nb = fread(bb, 1, sizeof bb, fb);
+        if (na != nb || (na && memcmp(ba, bb, na) != 0)) {
+            same = false;
+            break;
+        }
+        if (na < sizeof ba) {
+            same = !ferror(fa) && !ferror(fb);
+            break;
+        }
+    }
+    fclose(fa);
+    fclose(fb);
+    return same;
+}
+
+static bool copy_temp(const char *from, const char *to) {
     FILE *in = fopen(from, "rb");
     if (!in) return false;
-    char tmp[1200];
-    snprintf(tmp, sizeof tmp, "%s.tmp", to);
-    FILE *out = fopen(tmp, "wb");
+    FILE *out = fopen(to, "wb");
     bool ok = out != NULL;
     static char buf[1 << 20];
     for (size_t n; ok && (n = fread(buf, 1, sizeof buf, in)) > 0;) ok = fwrite(buf, 1, n, out) == n;
     fclose(in);
-    if (out) ok &= fclose(out) == 0;
-    ok = ok && rename(tmp, to) == 0;
-    if (!ok) remove(tmp);
+    if (out) {
+        if (fflush(out) != 0) ok = false;
+        if (fclose(out) != 0) ok = false;
+    }
+    if (!ok) remove(to);
     return ok;
 }
 
-// A 1.6.0 / 1.8.2 library in that version's extracted/ (put there over adb: android/push_game.sh) newer than the one in
-// internal storage, or another size, is copied in with its id - as GameActivity does 1.0.0's. Once per
-// process: a copy that fails isn't tried again every frame.
-// LARECOMP_GAME_LIB_SRC=<file> (development): that library instead - extracted/ of a version the app set up belongs to
-// the app, and adb can't write there, but it can write to the app's files/ root.
+// Copies the library and its id as a pair: both temporaries are complete before either replaces the old copy.
+static bool copy_pair(const char *src, const char *dst) {
+    char sid[1200], did[1200], stmp[1210], dtmp[1210];
+    snprintf(sid, sizeof sid, "%s.id", src);
+    snprintf(did, sizeof did, "%s.id", dst);
+    snprintf(stmp, sizeof stmp, "%s.tmp", dst);
+    snprintf(dtmp, sizeof dtmp, "%s.id.tmp", dst);
+    bool ok = copy_temp(src, stmp) && copy_temp(sid, dtmp);
+    if (ok) ok = rename(stmp, dst) == 0 && rename(dtmp, did) == 0;
+    if (!ok) {
+        remove(stmp);
+        remove(dtmp);
+    }
+    return ok;
+}
+
+// A library in game_dir (put there over adb: android/push_game.sh), or LARECOMP_GAME_LIB_SRC / LARECOMP_GAME_LIB
+// (development), is copied into internal storage with its id whenever either file is missing or differs. Shared
+// storage is never dlopen()ed. Once per process: a copy that fails isn't tried again every frame.
 static void sync_from_game_dir(const char *game_dir, const char *lib) {
-    char src[1100], dir[1100];
+    char src[1100];
     const char *e = getenv("LARECOMP_GAME_LIB_SRC");
+    if (!(e && *e)) e = getenv("LARECOMP_GAME_LIB");
     if (e && *e) snprintf(src, sizeof src, "%s", e);
-    else snprintf(src, sizeof src, "%s/%s", game_dir, GAMELIB_NAME);
-    struct stat s, d;
-    if (stat(src, &s) != 0 || (stat(lib, &d) == 0 && d.st_size == s.st_size && d.st_mtime >= s.st_mtime)) return;
-    static char tried[1100];
-    if (!strcmp(tried, lib)) return;
-    snprintf(tried, sizeof tried, "%s", lib);
-    snprintf(dir, sizeof dir, "%s", lib);
-    char *sl = strrchr(dir, '/');
-    if (sl) *sl = 0, mkdir(dir, 0755);
+    else if (game_dir && *game_dir) snprintf(src, sizeof src, "%s/%s", game_dir, GAMELIB_NAME);
+    else return;
     char sid[1200], did[1200];
     snprintf(sid, sizeof sid, "%s.id", src);
     snprintf(did, sizeof did, "%s.id", lib);
-    bool ok = copy_to(src, lib) && copy_to(sid, did);
+    struct stat ss, si;
+    if (stat(src, &ss) != 0 || stat(sid, &si) != 0 || !S_ISREG(ss.st_mode) || !S_ISREG(si.st_mode)) return;
+    static char tried[1100];
+    if (!strcmp(tried, lib)) return;
+    snprintf(tried, sizeof tried, "%s", lib);
+    if (same_contents(src, lib) && same_contents(sid, did)) return;
+    char dir[1100];
+    snprintf(dir, sizeof dir, "%s", lib);
+    char *sl = strrchr(dir, '/');
+    if (sl) {
+        *sl = 0;
+        if (mkdir(dir, 0755) != 0 && errno != EEXIST) {
+            LOG("[gamelib] cannot create %s: %s\n", dir, strerror(errno));
+            return;
+        }
+    }
+    bool ok = copy_pair(src, lib);
     LOG("[gamelib] %s -> %s: %s\n", src, lib, ok ? "copied" : "copy failed");
 }
 #endif
@@ -98,31 +164,28 @@ static void sync_from_game_dir(const char *game_dir, const char *lib) {
 // The places to look, in order (gamelib.h). Returns how many were filled.
 static int candidates(const char *game_dir, char out[3][1100]) {
     int n = 0;
+#ifdef __ANDROID__
+    // Only the internal copy is loadable: sync the shared-storage library with its id first, then return that path.
+    char lib[1100];
+    if (internal_game_lib(game_dir, lib, sizeof lib)) {
+        sync_from_game_dir(game_dir, lib);
+        snprintf(out[n++], 1100, "%s", lib);
+    }
+    return n;
+#else
     const char *env = getenv("LARECOMP_GAME_LIB");
     if (env && *env) snprintf(out[n++], 1100, "%s", env);
     char own[1024];
     if (game_dir && rt_version_game_lib(rt_game_dir_version(game_dir), own, sizeof own)) {  // 1.6.0 / 1.8.2: only their
-#ifdef __ANDROID__                                                                         //  own, never 1.0.0's
-        sync_from_game_dir(game_dir, own);
-#endif
-        snprintf(out[n++], 1100, "%s", own);
+        snprintf(out[n++], 1100, "%s", own);                                                //  own, never 1.0.0's
         return n;
     }
-#ifdef __ANDROID__
-    {   // 1.0.0's next to "the executable" (the activity copies it there at start; one set up just now, here)
-        char exe[1024];
-        if (game_dir && rt_game_dir_version(game_dir) == 100 && plat_exe_path(exe, sizeof exe) && strrchr(exe, '/')) {
-            *strrchr(exe, '/') = 0;
-            snprintf(own, sizeof own, "%s/%s", exe, GAMELIB_NAME);
-            sync_from_game_dir(game_dir, own);
-        }
-    }
-#endif
     char exe_side[1024];
     if (rt_resource(GAMELIB_NAME, NULL, exe_side, sizeof exe_side) && exists(exe_side))
         snprintf(out[n++], 1100, "%s", exe_side);
     if (game_dir) snprintf(out[n++], 1100, "%s/%s", game_dir, GAMELIB_NAME);
     return n;
+#endif
 }
 
 bool gamelib_present(const char *game_dir) {

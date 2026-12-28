@@ -75,5 +75,28 @@ class AudioCaptureTests(unittest.TestCase):
         self.assertIn("g_wav.max_bytes = (uint64_t)g_wav.rate * 20u * frame", audio)
 
 
+class AndroidGameLibStorageTests(unittest.TestCase):
+    def test_android_candidates_only_return_internal_copy(self) -> None:
+        src = read(REPO_ROOT / "runtime" / "gamelib.c")
+        cand = src[src.index("static int candidates("):src.index("bool gamelib_present(")]
+        android = cand[cand.index("#ifdef __ANDROID__"):cand.index("#else")]
+        self.assertIn("internal_game_lib(game_dir, lib, sizeof lib)", android)
+        self.assertIn("sync_from_game_dir(game_dir, lib)", android)
+        self.assertIn("snprintf(out[n++], 1100, \"%s\", lib)", android)
+        self.assertNotIn("game_dir, GAMELIB_NAME", android)
+        self.assertNotIn("rt_resource(GAMELIB_NAME", android)
+
+    def test_android_sync_copies_library_and_id_pair_when_different(self) -> None:
+        src = read(REPO_ROOT / "runtime" / "gamelib.c")
+        sync = src[src.index("static void sync_from_game_dir("):src.index("static int candidates(")]
+        self.assertIn("same_contents(src, lib) && same_contents(sid, did)", sync)
+        self.assertIn("copy_pair(src, lib)", sync)
+        pair = src[src.index("static bool copy_pair("):src.index("static void sync_from_game_dir(")]
+        self.assertIn("\"%s.id\", src", pair)
+        self.assertIn("\"%s.id\", dst", pair)
+        self.assertIn("copy_temp(src, stmp) && copy_temp(sid, dtmp)", pair)
+        self.assertIn("rename(stmp, dst) == 0 && rename(dtmp, did) == 0", pair)
+
+
 if __name__ == "__main__":
     unittest.main()
