@@ -14,9 +14,9 @@
   PROT_READ = SIGSEGV ; pwrite via `/proc/self/mem` acceptée, valeur écrite confirmée).
 - CI (run relancé pour `44c731d`, run 52314876654) : succès des deux jobs ; exécution initiale annulée
   par priorité concurrente, relancée sans nouveau push.
-- Livraison : APK release signé copié dans `/storage/emulated/0/Download/RaymanLegendsAndroid-1d781db-release.apk`
-  (sha256 `a1e26dff963bafde035bb2f16e2de5ceab1c26e9da77773690e1c167ace9e0ee`), issu du head de branche
-  (`1d781db`). Vérifié dans l'APK : `libmain.so` contient `/proc/self/mem` (émulation) et le dex contient
+- Livraison : APK release signé copié dans `/storage/emulated/0/Download/RaymanLegendsAndroid-ece412f-release.apk`
+  (sha256 `3b6f39b863c38010d03c5fec22faf48e89f9dabcb21c742124d49b1862f55ca3`), issu du head de branche
+  (`ece412f`). Vérifié dans l'APK : `libmain.so` contient `/proc/self/mem` (émulation) et le dex contient
   `===== TWATCH =====` (export des lignes `[twatch]`).
 - Audio : non touché pour l’instant (mission séparée).
 
