@@ -129,38 +129,8 @@ const char *const g_language_names[N_LANGUAGES] = {"Auto", "Japanese", "English"
 // 13+ has one set for it (res/xml/locales_config.xml)
 const char *settings_menu_language(void) {
 #ifdef __ANDROID__
-    static const char *lang;
-    if (!lang) {
-        char l[16] = "", country[16] = "";
-        const char *e = getenv("LARECOMP_HOST_LANG");
-        int chosen = g_settings.language;
-        if (!(e && *e) && chosen > LANG_AUTO && chosen < N_LANGUAGES) {
-            static const char *const menu[N_LANGUAGES] = {"en", "ja", "en", "es", "fr", "de", "it", "nl", "ru", "ko",
-                                                          "zh-Hans", "zh-Hant", "pt", "es", "fr"};  // (g_language_codes' order)
-            return lang = menu[chosen];
-        }
-        if (e && *e) {
-            snprintf(l, sizeof l, "%s", e);
-            char *dash = strchr(l, '-');
-            if (dash) snprintf(country, sizeof country, "%s", dash + 1), *dash = 0;
-        } else {  // (the phone's first preferred language, through SDL)
-            int n = 0;
-            SDL_Locale **loc = SDL_GetPreferredLocales(&n);
-            if (loc && n > 0 && loc[0]->language) {
-                snprintf(l, sizeof l, "%s", loc[0]->language);
-                if (loc[0]->country) snprintf(country, sizeof country, "%s", loc[0]->country);
-            }
-            SDL_free(loc);
-        }
-        static const char *const own[] = {"pt", "es", "fr", "de", "it", "nl", "ru", "ja", "ko"};
-        lang = "en";
-        for (size_t i = 0; i < sizeof own / sizeof *own; i++)
-            if (!strcmp(l, own[i])) lang = own[i];
-        if (!strcmp(l, "zh"))  // (Taiwan, Hong Kong, Macau: traditional characters)
-            lang = !strcmp(country, "TW") || !strcmp(country, "HK") || !strcmp(country, "MO") || !strcmp(country, "Hant")
-                       ? "zh-Hant" : "zh-Hans";
-    }
-    return lang;
+    // (the Android app's menus are in French; the game's own text keeps its separate Language setting)
+    return "fr";
 #else
     return "en";
 #endif

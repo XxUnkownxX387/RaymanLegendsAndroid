@@ -101,20 +101,20 @@ static void touch_layout_draw(void) {
                    "dodge. Held longer, it lets go with the finger as before. A talk, a cutscene or a menu ends it."))
         settings_save();
     if (opt_toggle("Tap to keep sprinting", &g_settings.touch_run_toggle, false,
-                   "While moving, a tap on the sprint button (B) keeps Link sprinting until the next tap or until the stick is let "
-                   "go. Held longer, it works as before."))
+                   "While moving, a tap on the sprint button (B) keeps the player sprinting until the next tap or until the stick "
+                   "is let go. Held longer, it works as before."))
         settings_save();
     if (opt_toggle("Run with the stick", &g_settings.touch_auto_run, false,
-                   "Push the left stick well past its edge to sprint. Let go there while pushing up, on the arrows, and Link keeps "
-                   "running forward on his own: touch the stick to stop."))
+                   "Push the left stick well past its edge to sprint. Let go there while pushing up, on the arrows, and the "
+                   "player keeps running forward on their own: touch the stick to stop."))
         settings_save();
     if (icons && opt_toggle("Always show the D-pad", &g_settings.touch_dpad, false,
-                            "The action layout's D-pad stays on the screen, not only with Magnesis: hold up for the runes, left for "
-                            "the shields (the arrows with the bow drawn) or right for the weapons, and slide to choose."))
+                            "The action layout's D-pad stays on the screen: hold up for the abilities, left for the shields "
+                            "(the arrows with the bow drawn) or right for the weapons, and slide to choose."))
         settings_save();
     if (icons && opt_toggle("Riding layout", &g_settings.touch_ride, false,
-                            "On a horse or the Master Cycle, A (spur, throttle) takes the attack button's large place and the attack "
-                            "takes A's. Needs game version 1.9.0."))
+                            "When riding, A (spur, throttle) takes the attack button's large place and the attack takes A's. Needs "
+                            "game version 1.9.0."))
         settings_save();
     if (opt_toggle("Hide in cutscenes", &g_settings.touch_hide_events, false,
                    "The touch controls leave the screen while a cutscene plays. Touch the screen to bring them back for a few "
@@ -252,7 +252,7 @@ extern "C" void controls_bindings_draw(float scale) {
     {   // the sticks' dead zone (hle/input.c): for worn sticks that drift
         int dz = (int)roundf(g_settings.stick_deadzone * 100);
         if (opt_int("Stick dead zone", &dz, 0, 40, 1, 0, "%d%%",
-                    "A stick held this close to the centre counts as centred, for worn sticks that move Link or the camera "
+                    "A stick held this close to the centre counts as centred, for worn sticks that move the player or the camera "
                     "on their own (drift). Off: only the game's own.", "Off"))
             g_settings.stick_deadzone = dz / 100.0f;
     }

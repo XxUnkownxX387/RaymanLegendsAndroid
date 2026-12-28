@@ -10,6 +10,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <atomic>
+#include <string>
 #include <vector>
 
 #include "i18n.h"
@@ -43,11 +44,7 @@ void controls_bindings_draw(float scale);  // controls_ui.mm
 #include "../paths.h"
 #include "../cheats.h"
 #include "../cheatvm.h"
-int vk_framegen_status(const char **why);  // (vulkan/s2nfg.c: frame generation, LSFG or S2NFG)
-bool vk_nsr_offered(const char **why);     // (vulkan/s2nsr.c: the NPU upscaler)
-int vk_nsr_status(const char **why);
 bool framepace_thermal_capped(void);  // hle/framepace.c: the thermal cap holds 60 / 45 fps at 30 now
-const char *vk_fg_dll_path(void);
 }
 
 // ------------------------------------------------------------------ state shared with the main thread
@@ -83,7 +80,6 @@ extern "C" bool touch_controls_visible(void);  // ui/touch_controls.mm
 extern "C" void touch_controls_draw(ImVec2 display, ImFont *font);
 #endif
 static void set_open(bool open);
-extern "C" int nfp_reader_state(void);  // (services/nfp.c: the game looks for an amiibo)
 extern "C" void menu_test_open(void) {
     set_open(true);
     if (getenv("LARECOMP_MENU_TAB")) { extern int g_tab_request_ext; g_tab_request_ext = atoi(getenv("LARECOMP_MENU_TAB")); }
@@ -100,8 +96,6 @@ static void set_open(bool open) {
         static bool opened;  // the controller's cursor: the first tab (Controls) the first time this session, later the
         menu_tabs_focus(!opened);  // selected one
         opened = true;
-        extern int g_tab_request_ext;
-        if (nfp_reader_state() == 1) g_tab_request_ext = 8;  // (the game looks for an amiibo: Controls, amiibo on top)
     }
     else { settings_save(); osk_cancel(); g_text_busy = false; coop_menu_leave(); }
 }
@@ -321,7 +315,7 @@ void menu_apply_window_requests(void *win) {
     bool want_text = capturing();
 #ifdef __ANDROID__
     // With a controller, the in-app keyboard only: Android's own keyboard would open over it, and while it is up it
-    // takes the controller's stick and d-pad (after naming Link the stick no longer moved him; buttons still worked)
+    // takes the controller's stick and d-pad (after naming the player the stick no longer moved them; buttons still worked)
     if (want_text && input_pad_present()) want_text = false;
     // ... and otherwise only while a text field is being typed in, without the in-app keyboard (the name entry has
     // it): with the menu merely open, Android's keyboard came up over it every time
@@ -560,7 +554,7 @@ static bool choice(const char *label, int *value, const char *const *names, int 
     bool changed = false;
     ImGui::SetNextItemWidth(reserve > 0 ? -reserve : -1);
     // (the open list: taller, its scrollbar wide and its grab long enough for a finger, and it scrolls with a finger -
-    // the amiibo list had only a thin scrollbar to drag)
+    // a choice list had only a thin scrollbar to drag)
     ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, ImGui::GetFontSize() * 0.9f);
     ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, ImGui::GetFontSize() * 2.0f);
     bool open_list = ImGui::BeginCombo("##c", tr(names[*value]), ImGuiComboFlags_HeightLarge);
@@ -610,7 +604,7 @@ static void tab_display(void) {
     opt_section("Display");
     const char *aspects[] = {"Unlocked", "Original 16:9"};
     opt_choice("Aspect ratio", &g_settings.aspect, aspects, 2, ASPECT_UNLOCKED,
-               "Unlocked: the view fills the screen, so wider screens show more of Hyrule, and the HUD moves out to its "
+               "Unlocked: the view fills the screen, so wider screens show more of the world, and the HUD moves out to its "
                "edges (menus stay in the middle). Game versions 1.8.2 and 1.9.0 (1.0.0 and 1.6.0 keep 16:9 with bars); a change applies "
                "when the game starts again (Quit -> Return to start, then Play). Original 16:9: the game's own framing, "
                "with bars.");
@@ -658,8 +652,7 @@ static void tab_display(void) {
                    "The frame rate in green while it holds the rate chosen in Frame rate, yellow a little below it, red "
                    "well below it.");
         static const struct { int bit; const char *label, *desc; } items[] = {
-            {OVERLAY_FPS, "Frame rate and frame time", "The game's frames a second and the time of one; with frame "
-                                                       "generation, the game's > the shown rate."},
+            {OVERLAY_FPS, "Frame rate and frame time", "The game's frames a second and the time of one."},
             {OVERLAY_THROTTLE, "Thermal state", "Android's thermal state, T: 0 (none) to 6 (shutdown): how much the phone is "
                                                 "holding back for heat."},
             {OVERLAY_GPU, "GPU time", "The GPU's time for one frame."},
@@ -763,11 +756,11 @@ static void tab_display(void) {
         if (sixty)
             opt_toggle("Cutscenes at 60 fps (experimental)", &g_settings.event_fps_unlock, false,
                        "In-game cutscenes and talks run at the chosen frame rate instead of 30. Some of them count frames "
-                       "and may run shorter or out of step with their sound (at 60 fps the new game's opening gave Link "
+                       "and may run shorter or out of step with their sound (at 60 fps the new game's opening gave the player "
                        "control 2 s early). Videos and menus stay at 30. Applies at once.");
     }
     opt_toggle("Shadows", &g_settings.shadows, true,
-               "The game's shadows: of the sun, of Link and of everything around. Off: none are drawn - the picture is "
+               "The game's shadows: of the sun, of the player and of everything around. Off: none are drawn - the picture is "
                "flatter and evenly lit, for a little less GPU work each frame; only worth it on a phone at its limit. "
                "Applies at once.");
     {   // Effects (settings.h; vulkan/effects.h): the game's post effects, each one drawn or left out. Folded by default
@@ -779,7 +772,7 @@ static void tab_display(void) {
             fx_open = !fx_open;
         if (fx_open) {
             opt_toggle("Bloom", &g_settings.bloom, true,
-                       "The glow around bright things: the sun, fire, glowing eyes and lit Sheikah blue. Off: no glow.");
+                       "The glow around bright things: the sun, fire, glowing eyes and blue-lit surfaces. Off: no glow.");
             opt_toggle("Depth of field", &g_settings.depth_of_field, true,
                        "The blur over faraway places. Off: the distance is as sharp as what's near.");
             opt_toggle("Ambient occlusion", &g_settings.ambient_occlusion, true,
@@ -795,69 +788,6 @@ static void tab_display(void) {
                        "Things hidden in the grass are easier to see.");
         }
         opt_indent(-1);
-    }
-    {   // Frame generation: LSFG with the player's own Lossless.dll (vulkan/lsfg/lsfg_present.c), or S2NFG (vulkan/s2nfg.c)
-        const char *why = "";
-        int st = vk_framegen_status(&why);
-        bool s2nfg = g_settings.fg_engine == FG_S2NFG;
-        const char *dll = vk_fg_dll_path();
-        const char *state = st == 1 ? tr("generating") : st == 0 ? tr("off")
-            : st == 2 ? tr(s2nfg ? "on, waiting for the game's 3D world" : "on, waiting for a steady frame rate")
-            : st == 3 ? tr("on, but none fit: the screen refreshes too few times between the game's frames - a higher "
-                           "refresh rate in the phone's display (or game) settings, or a lower Frame rate here, makes room")
-            : why;
-        char d[2048];
-        if (s2nfg)
-            snprintf(d, sizeof d, "%s\n\n%s: %s", tr("Frames made between the game's own by Swap2 Neural Frame Generation "
-                     "(S2NFG), one for each of the game's, for a smoother picture as the camera moves. The GPU works a "
-                     "little more. New and experimental."), tr("State"), state);
-        else
-            snprintf(d, sizeof d, "%s\n\n%s: %s\n%s: %s", tr("Frames made between the game's own with Lossless Scaling's frame "
-                     "generation (LSFG), for a smoother picture: 2x shows one made frame for each of the game's, 3x two, 4x "
-                     "three - as many as the screen's refresh leaves room for. The picture is one game frame behind, and the "
-                     "GPU works more. Needs your own Lossless.dll from Lossless Scaling for Windows (not included): put it "
-                     "in Download/, LSFG/, Documents/Emulation/bios/ or the app's files."),
-                     tr("Lossless.dll"), dll ? dll : tr("not found"), tr("State"), state);
-        opt_toggle("Frame generation", &g_settings.lsfg, false, d);
-        if (g_settings.lsfg) {
-            opt_indent(1);
-            static const char *engines[] = {"LSFG", "S2NFG"};
-            opt_choice("Generator", &g_settings.fg_engine, engines, 2, FG_LSFG,
-                       "What makes the frames between the game's own. S2NFG: made from the game's own depth and "
-                       "camera, needs no file and doesn't hold the game's frame back; what moves by itself "
-                       "(characters, animals) stays at the game's frame rate. LSFG: Lossless Scaling's, from the "
-                       "picture alone; needs your own Lossless.dll.", false);
-            opt_indent(-1);
-        }
-        if (g_settings.lsfg && !s2nfg) {
-            opt_indent(1);
-            static const char *mults[] = {"2x", "3x", "4x"};
-            int mi = g_settings.lsfg_mult - 2;
-            if (mi < 0 || mi > 2) mi = 0;
-            if (opt_choice("Generated frames", &mi, mults, 3, 0,
-                           "Images shown for each of the game's frames: 2x adds one, 3x two, 4x three. At 30 fps on a 60 Hz "
-                           "screen only one fits; 120 Hz screens take up to three.", false))
-                g_settings.lsfg_mult = mi + 2;
-            static const char *flows[] = {"Game's", "25%", "50%", "75%", "100%"};
-            static const int flow_v[] = {0, 25, 50, 75, 100};
-            int fl = 3;
-            for (int i = 0; i < 5; i++) if (flow_v[i] == g_settings.lsfg_flow) fl = i;
-            if (opt_choice("Motion estimation", &fl, flows, 5, 3,
-                           "The resolution the motion between frames is measured at, as a share of the game's image: lower "
-                           "is lighter for the GPU, higher follows small details better.", false))
-                g_settings.lsfg_flow = flow_v[fl];
-            {   // (a copy in the app's own files: read without Android's All files access, #437 #385)
-                void launcher_pick_lsfg_dll(void);
-                std::string launcher_lsfg_import_msg(void);
-                std::string m = launcher_lsfg_import_msg();
-                char id[900];
-                snprintf(id, sizeof id, "%s%s%s", tr("Picks your Lossless.dll with Android's file picker and keeps a copy "
-                         "in the app's own files, which the app can always read - for when it says it can't open the "
-                         "file where you put it."), m.empty() ? "" : "\n\n", m.c_str());
-                if (opt_button("Import Lossless.dll", id, "Import")) launcher_pick_lsfg_dll();
-            }
-            opt_indent(-1);
-        }
     }
 #endif
 
@@ -905,13 +835,8 @@ static void tab_display(void) {
         const char *ud = "How the image is scaled up to the window when it renders at a lower resolution. MetalFX: Apple's "
                          "upscaler, sharper. Bilinear: plain and soft.";
 #else
-#ifdef __ANDROID__
-        static const char *ups[] = {"Bilinear", "AMD FSR 1", "Snapdragon GSR 1", "Bicubic", "Bicubic, sharpened", "S2NSR"};
-        static const int up_mode[] = {UPSCALE_BILINEAR, UPSCALE_FSR1, UPSCALE_SGSR1, UPSCALE_BICUBIC, UPSCALE_BICUBIC_SHARP, UPSCALE_S2NSR};
-#else
         static const char *ups[] = {"Bilinear", "AMD FSR 1", "Snapdragon GSR 1", "Bicubic", "Bicubic, sharpened"};
         static const int up_mode[] = {UPSCALE_BILINEAR, UPSCALE_FSR1, UPSCALE_SGSR1, UPSCALE_BICUBIC, UPSCALE_BICUBIC_SHARP};
-#endif
         const char *ud = "How the 3D image is scaled up to the screen when it renders at a lower resolution. AMD FSR 1: "
                          "edge-aware upscaling and sharpening, the sharpest, two passes. Snapdragon GSR 1: one light pass, "
                          "softer and more natural, the faster (made for phones, works on any GPU). Bicubic: one pass, smooth, a "
@@ -920,31 +845,6 @@ static void tab_display(void) {
 #endif
         int NUP = sizeof up_mode / sizeof up_mode[0];
         int ui = 1;
-        char udm[2048];
-#ifdef __ANDROID__
-        {   // (S2NSR last: only with the NPU's helper in this APK and an NPU it knows; chosen without them, SGSR 1 is used)
-            const char *no = "";
-            if (!vk_nsr_offered(NULL)) {
-                NUP--;
-                if (g_settings.upscaler == UPSCALE_S2NSR) ui = 2;
-            } else {
-                int n = snprintf(udm, sizeof udm, "%s\n\n%s", tr(ud),
-                                 // (S2nsr.java names the network's file: the APK's own, or the player's)
-                                 getenv("LARECOMP_S2NSR_WEIGHTS") ?
-                                 tr("S2NSR: Swap2 Neural Super Resolution, a small network trained on this game, on the "
-                                    "Snapdragon's NPU. Smoother outlines than FSR 1, but a softer picture. New and "
-                                    "experimental.") :
-                                 tr("S2NSR: Swap2 Neural Super Resolution, FSR 1's upscale corrected by a small "
-                                    "network on the Snapdragon's NPU. There is no network trained on this game "
-                                    "yet, so for now it only sharpens. New and experimental."));
-                if (g_settings.upscaler == UPSCALE_S2NSR && vk_nsr_status(&no) < 0 && n > 0 && n < (int)sizeof udm - 2) {
-                    n += snprintf(udm + n, sizeof udm - n, "\n\n");
-                    snprintf(udm + n, sizeof udm - n, tr("S2NSR isn't working (Snapdragon GSR 1 is used instead): %s"), no);
-                }
-                ud = udm;
-            }
-        }
-#endif
         for (int i = 0; i < NUP; i++) if (up_mode[i] == g_settings.upscaler) ui = i;
         char udm2[2560];
         if (g_settings.res_mode == RES_MATCH) {  // (renders at the window's size: nothing to scale up)
@@ -1017,12 +917,12 @@ static void tab_display(void) {
                          "ms on a Snapdragon 8 Elite at 2560 x 1440 from 720p, about 4 ms from 1080p (its Auto), but about "
                          "14 ms on a Mali-G68 at 1920 x 1080, where it lowers the frame rate (12.4 to 10.5 fps). The 3D "
                          "scene's own upscale is the Upscaler's.";
-        // (RLG1 1.9.0, Native, Great Plateau, A/B in one run, 13/12: POCO F7 Ultra, Turnip, 720p output - the final
+        // (RLG1 1.9.0, Native, 1.9.0 world, A/B in one run, 13/12: POCO F7 Ultra, Turnip, 720p output - the final
         // draw 0.10 ms bilinear / 0.48 bicubic, EASU + RCAS 1.7 ms, 59 fps either way; Redmi Note 12 Pro+, Mali-G68
         // r32p1, 720p output: bicubic +7.8 ms, FSR 1 +14 ms, nearest and bilinear within noise. 14/12, POCO, Output
         // Auto = 1080p: bicubic ~1.1 ms (2400 x 1080 -> 3200 x 1440 unlocked: ~1.4), EASU + RCAS ~3.8 ms (5.5-6.4),
         // GPU profile of single frames; the whole frame's GPU time in the A/B rose less (bicubic +0.04-0.23 ms, FSR 1
-        // +0.3-1.3 ms); 57-59 fps either way, CPU-bound. With frame generation each game frame is drawn twice.)
+        // +0.3-1.3 ms); 57-59 fps either way, CPU-bound.)
         char fdm[2048];
         if (!vk_present_scaled()) {  // (drawn 1:1: the present's bilinear, the choice kept)
             snprintf(fdm, sizeof fdm, "%s\n\n%s", tr(fd), tr("Not used now: the final image already has your screen's resolution."));
@@ -1057,7 +957,7 @@ static void tab_display(void) {
 #ifdef __ANDROID__
     opt_toggle("Sync lag", &g_settings.sync_lag, true,
                "The game starts its next frame while the GPU still finishes the last one: a few more fps. What the game reads "
-               "back from the GPU then comes a frame late, and Link's legs can sink into the ground while he stands "
+               "back from the GPU then comes a frame late, and the player's legs can sink into the ground while they stand "
                "still. Turn it off if that bothers you. Applies at once.");
     opt_toggle("Native game code (experimental)", &g_settings.native_code, false,
                "Runs the game's own code directly on the phone's CPU instead of the game code built at setup: no build "
@@ -1074,7 +974,6 @@ static void tab_display(void) {
                "integers (Adreno 6xx / 7xx and Mali stock drivers). Try it if lighting, grass or text are missing or wrong "
                "on your GPU. Applies to shaders translated from now on: restart the app for all of them.");
     {   // RAM saving (vulkan/exec.c vk_low_ram): read once as the app starts
-        void launcher_restart_app(void);  // (ui/launcher.mm)
         static const char *ram[] = {"Automatic", "On", "Off"};  // display order -> low_ram -1 / 1 / 0
         int ri = g_settings.low_ram < 0 ? 0 : g_settings.low_ram ? 1 : 2;
         bool autolow = vk_low_ram_auto(NULL);
@@ -1082,22 +981,14 @@ static void tab_display(void) {
                        autolow ? "For devices with 4 GB of RAM or less, where Android closes the game when memory runs out: "
                                  "smaller GPU buffers, textures' copies given back once on the GPU, compressed textures at "
                                  "half size, and the drawing thread on a fast core. Uses less memory and is faster on such "
-                                 "devices; textures can look a little softer. Automatic: on for this device. Applies when "
-                                 "RaymanLegendsAndroid restarts."
+                                 "devices; textures can look a little softer. Automatic: on for this device. Takes effect "
+                                 "the next time RaymanLegendsAndroid starts."
                                : "For devices with 4 GB of RAM or less, where Android closes the game when memory runs out: "
                                  "smaller GPU buffers, textures' copies given back once on the GPU, compressed textures at "
                                  "half size, and the drawing thread on a fast core. Uses less memory and is faster on such "
                                  "devices; textures can look a little softer. Automatic: off for this device (more than 4 GB). "
-                                 "Applies when RaymanLegendsAndroid restarts."))
+                                 "Takes effect the next time RaymanLegendsAndroid starts."))
             g_settings.low_ram = ri == 0 ? -1 : ri == 1 ? 1 : 0;
-        bool want = g_settings.low_ram < 0 ? autolow : g_settings.low_ram != 0;
-        if (want != vk_low_ram() && !getenv("LARECOMP_LOW_RAM") &&
-            opt_button("Restart to apply RAM saving", "Closes RaymanLegendsAndroid and opens it again with the new setting. "
-                                                      "Progress since the game's last save is lost.", "Restart"))
-            ImGui::OpenPopup("##ram_restart");
-        if (ui::confirm("##ram_restart", "Restart the app?", "RaymanLegendsAndroid closes and opens again with the new setting. "
-                        "Progress since the game's last save is lost.", "Restart", true) == 1)
-            launcher_restart_app();
     }
 #endif
     opt_end();
@@ -1136,7 +1027,7 @@ static void tab_cheats(void) {
     opt_begin("##cheats", ImGui::GetFontSize() / 34);
     opt_page("Cheats", "Change the game's rules while you play. They turn off when the app closes.", "Experimental");
     if (coop_net_on()) ui::notice("Cheats are off while you are in a co-op room.");
-    static const char *const sections[] = {"Link", "Enemies", "Items", "World"};  // (in this order; cheats.h's table)
+    static const char *const sections[] = {"Player", "Enemies", "Items", "World"};  // (in this order; cheats.h's table)
     for (const char *sec : sections) {
         bool header = false;
         for (int i = 0; i < CHEAT_COUNT; i++) {
@@ -1180,6 +1071,45 @@ static void tab_cheats(void) {
     opt_end();
 }
 
+#ifdef __ANDROID__
+static void tab_licenses(float scale) {
+    opt_begin("##licenses", scale);
+    opt_page("Licenses", "Licenses and credits.");
+    opt_section("Licenses");
+    static const struct { const char *title, *file; } items[] = {
+        {"RaymanLegendsAndroid runtime", "licenses/runtime.txt"},
+        {"Dear ImGui", "licenses/imgui.txt"},
+        {"libadrenotools", "licenses/libadrenotools.txt"},
+        {"DejaVu fonts", "licenses/DejaVu.txt"},
+    };
+    static std::string texts[sizeof items / sizeof items[0]];
+    static bool read;
+    if (!read) {
+        read = true;
+        for (size_t i = 0; i < sizeof items / sizeof items[0]; i++) {
+            char path[1100];
+            if (!rt_resource(items[i].file, NULL, path, sizeof path)) continue;
+            FILE *f = fopen(path, "rb");
+            if (!f) continue;
+            char buf[4096];
+            for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) texts[i].append(buf, n);
+            fclose(f);
+            while (!texts[i].empty() && (texts[i].back() == '\n' || texts[i].back() == '\r' || texts[i].back() == ' ' ||
+                                         texts[i].back() == '\t'))
+                texts[i].pop_back();
+        }
+    }
+    for (size_t i = 0; i < sizeof items / sizeof items[0]; i++)
+        if (!texts[i].empty()) opt_info(items[i].title, NULL, texts[i].c_str());
+    opt_section("Credits");
+    opt_info("Credits", NULL,
+             "RaymanLegendsAndroid is an independent community project. Rayman Legends and its contents are the property "
+             "of Ubisoft and their respective owners. Nintendo Switch is a trademark of Nintendo. This project is not "
+             "affiliated with Ubisoft or Nintendo.");
+    opt_end();
+}
+#endif
+
 // Quit: back to the start screen (in game: the game reboots to it) or out to the desktop. Each asks first (progress
 // since the last save is lost); B / Esc or Cancel backs out.
 extern "C" void rt_request_reboot(int kind);  // runtime/main.c (RT_REBOOT_TITLE = 2: the start screen)
@@ -1212,40 +1142,10 @@ static void tab_quit(float scale, bool in_game) {
     }
 }
 
-// amiibo (services/nfp.c): a figure picked here is "touched" on the game's virtual reader. At the top of Controls while
-// the game looks for one (the amiibo rune: a second tap on the touch controls' power opens the menu here), lower down
-// otherwise.
-extern "C" int nfp_amiibo_count(void);
-extern "C" const char *nfp_amiibo_name(int i);
-extern "C" int nfp_reader_state(void);
-extern "C" void nfp_touch(int i);
-extern "C" void nfp_lift(void);
-static void set_open(bool open);
-static void amiibo_section(int state) {
-    static int pick;
-    static std::vector<const char *> names;
-    if (names.empty())
-        for (int i = 0; i < nfp_amiibo_count(); i++) names.push_back(nfp_amiibo_name(i));
-    opt_section("amiibo");
-    if (!names.empty())
-        opt_choice("amiibo", &pick, names.data(), (int)names.size(), 0,
-                   state == 1 ? "The game is looking for an amiibo: pick one and touch it."
-                   : state == 2 ? "An amiibo is on the reader."
-                                : "Use the amiibo rune in the game and place it, then open this menu and touch an amiibo here. "
-                                  "Each figure gives its items once a day, as on the Switch.");
-    if (state == 1 && opt_button("Touch the amiibo", "", "Touch")) {
-        nfp_touch(pick);
-        set_open(false);  // (back to the game, which reads it)
-    }
-    if (state == 2 && opt_button("Lift the amiibo", "", "Lift")) nfp_lift();
-}
-
 static void tab_about(void) {
     float scale = ImGui::GetFontSize() / 34;
     opt_begin("##controls", scale);
     opt_page("Controls", "Touch, motion and the connected devices.");
-    int nfp_state = nfp_reader_state();
-    if (nfp_state) amiibo_section(nfp_state);
     opt_section("System language");
     {
         // what the game is told the console's language is: its text follows this (runtime/settings.c)
@@ -1255,16 +1155,14 @@ static void tab_about(void) {
         names[0] = autol;
         for (int i = 1; i < N_LANGUAGES; i++) names[i] = g_language_names[i];
         if (opt_choice("Language", &g_settings.language, names, N_LANGUAGES, 0,
-                       "The game's text language, as its own system setting, and the app's menus' too (Auto: the phone's). "
-                       "The game's text changes when the game restarts (Quit -> Title screen, then Play); the menus when "
-                       "the app starts again."))
+                       "The game's text language, as its own system setting (Auto: the phone's). The app's menus are in "
+                       "French. The game's text changes when the game restarts (Quit -> Title screen, then Play)."))
             settings_save();
     }
     opt_section("Controls");
     if (opt_toggle("Motion controls", &g_settings.motion, true,  // (runtime/hle/motion.c)
-                   "The phone's gyroscope - or a controller's that has one - aims the bow and the Sheikah Slate's camera and "
-                   "tilts the shrines' motion puzzles, as the Switch's motion controls do. The game's own options can turn "
-                   "motion aiming off."))
+                   "The phone's gyroscope - or a controller's that has one - aims the bow and the camera and tilts the "
+                   "motion puzzles, as the Switch's motion controls do. The game's own options can turn motion aiming off."))
         settings_save();
     {
         static const char *const sources[] = {"Auto", "Phone", "Controller"};
@@ -1304,7 +1202,6 @@ static void tab_about(void) {
             settings_save();
     }
 #endif
-    if (!nfp_state) amiibo_section(0);
     opt_group_end();
     controls_bindings_draw(scale);
     opt_section("Menu");
@@ -1461,6 +1358,7 @@ static void settings_page(int id, float scale, bool in_game, void (*prelaunch)(f
 #ifdef __ANDROID__
     case 10: mods_tab_draw(scale); break;  // (ui/mods_tab.mm)
     case 11: coop_menu_draw(scale, in_game); break;  // (ui/coop_menu.mm: co-op, 1.9.0 only)
+    case 13: tab_licenses(scale); break;
 #endif
     }
 }
@@ -1473,14 +1371,14 @@ extern "C" bool menu_settings_back_requested() { bool back = g_touch_settings_ba
 static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     // (id: the page; -1 = Prelaunch)
     struct Tab { const char *name; int id; bool on; };
-    Tab tabs[10];
+    Tab tabs[12];
     int ntabs = 0;
     if (prelaunch) tabs[ntabs++] = {"Prelaunch", -1, true};
     // ids (test hooks: LARECOMP_MENU_TAB) as in LAS Recomp, whose game-specific tabs (2-7) are gone
     static const char *names[] = {"Video", "Audio", "", "", "", "", "", "", "Controls", "Quit", "Mods", "Multiplayer",
-                                  "Cheats"};
+                                  "Cheats", "Licenses"};
 #ifdef __ANDROID__
-    static const int order[] = {0, 1, 8, 10, 11, 12, 9};  // Video, Audio, Controls, Mods (runtime/mods.c), Multiplayer, Cheats, Quit
+    static const int order[] = {0, 1, 8, 10, 11, 12, 13, 9};  // Video, Audio, Controls, Mods (runtime/mods.c), Multiplayer, Cheats, Licenses, Quit
 #else
     static const int order[] = {8, 0, 1, 12, 9};  // Controls, Video, Audio, Cheats, Quit
 #endif
@@ -1493,7 +1391,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
             tabs[ntabs++] = {names[i], i, true};
         }
 #ifdef __ANDROID__
-    // The RLG1 Mobile UI v2.1 frame (design/mobile-menu-v2, ui/ui_theme.h): the Great Plateau art under its gradient
+    // The RLG1 Mobile UI v2.1 frame (design/mobile-menu-v2, ui/ui_theme.h): the background art under its gradient
     // over the whole screen; in the safe area a header (crest, app name, "Settings", the session), the tabs (sideways
     // when they don't fit), the page (option rows: option_rows.mm) and a footer - Back, and Restore defaults on Video
     // and Audio (asks first). The page ids stay (LARECOMP_MENU_TAB, the controller's L / R).
@@ -1538,14 +1436,8 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
         float tx = c0.x + crest + 17 * k, ty = A.y + ht + (inner - id_h) * 0.5f;
         text(wdl, F_APP, ImVec2(tx, ty), col::app_label, "RaymanLegendsAndroid", 0, 0, 1.2f);
         text(wdl, F_HEADER, ImVec2(tx, ty + lab_h + 2 * k), col::text_primary, tr("Settings"), 0, 0, -0.7f);
-        // the project's Discord server at the right end, the session before it
+        // the session at the right end
         float right_x = B.x - hx, sy = A.y + ht + inner * 0.5f;
-        {
-            float dh = fminf(40 * k, inner);
-            ImVec2 dsz = discord_size(dh);
-            if (discord_button(ImVec2(right_x - dsz.x, sy - dh * 0.5f), dh)) SDL_OpenURL(DISCORD_INVITE);
-            right_x -= dsz.x + 20 * k;
-        }
         if (!nar) {
             const char *sess = tr(in_game ? "Game in progress" : "Before playing");
             float sw = text_size(F_SESSION, sess).x;
@@ -1584,9 +1476,11 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
             if (i) ImGui::SameLine();
             ImGui::PushID(t.id);
             const char *nm = tr(t.id == -1 ? "Files" : t.name);
-            // (the approved Sheikah icon before the name: Files, Video, Audio, Controls - touch -, Mods, Multiplayer, Quit)
+            // (the approved Sheikah icon before the name: Files, Video, Audio, Controls - touch -, Mods, Multiplayer,
+            // Cheats, Licenses, Quit)
             SheikahIcon ti = t.id == -1 ? S_FILES : t.id == 0 ? S_VIDEO : t.id == 1 ? S_AUDIO : t.id == 8 ? S_TOUCH
-                           : t.id == 10 ? S_MODS : t.id == 11 ? S_MULTIPLAYER : t.id == 12 ? S_SETTINGS : t.id == 9 ? S_EXIT : S_NONE;
+                           : t.id == 10 ? S_MODS : t.id == 11 ? S_MULTIPLAYER : t.id == 12 ? S_SETTINGS
+                           : t.id == 13 ? S_FILES : t.id == 9 ? S_EXIT : S_NONE;
             float iw = ti != S_NONE ? (32 + 10) * k : 0;
             float tw = text_size(F_TAB, nm).x + 40 * k + iw;
             ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + tw, a.y + tab_h);
@@ -1794,8 +1688,6 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     const double tw = target_w, th = target_h;
 #endif
     bool open = g_open.load();
-    // (the game looks for an amiibo - the amiibo rune out: the menu isn't opened by itself, it covered the rune's aiming;
-    // a second tap on the power - ui/touch_controls.mm - opens it on the amiibo picker)
     bool kbd = g_kbd.load() == 1;
 #ifdef __ANDROID__
     bool touch = touch_controls_visible();

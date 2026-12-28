@@ -129,10 +129,10 @@ static void notice_draw(const CoopSessionNotice &n, ImVec2 d) {
     static const char *const texts[COOP_SES_N_COUNT] = {
         "",
         "You are in %s's world. Choose Continue on the title screen.",
-        "You are back in your own world, with what your Link earned in %s's world.",
+        "You are back in your own world, with what your character earned in %s's world.",
         "You are back in your own world. Nothing changed in %s's world.",
-        "The game closed while you were in %s's world. Your Link is back in your own save.",
-        "What your Link earned in %s's world could not be put in your save. It is kept, and tried again at the next start.",
+        "The game closed while you were in %s's world. Your character is back in your own save.",
+        "What your character earned in %s's world could not be put in your save. It is kept, and tried again at the next start.",
         "The connection to %s was lost. You can wait, or leave from the Multiplayer page.",
     };
     char line[400];

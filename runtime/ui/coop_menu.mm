@@ -343,7 +343,7 @@ void do_host(void) {
 // The room name a new room gets when none is typed: "<nickname>'s room", as the beacon carries it (cut to fit)
 void default_room_name(char out[COOP_NAME_LEN]) {
     char nick[COOP_NAME_LEN], raw[96];
-    if (!clean_name(nick)) snprintf(nick, sizeof nick, "%s", "Link");
+    if (!clean_name(nick)) snprintf(nick, sizeof nick, "%s", tr("Player"));
     snprintf(raw, sizeof raw, tr("%s's room"), nick);
     coop_name_clean(raw, out);
 }
@@ -661,8 +661,8 @@ void enter_card(const CoopSessionStatus &st) {
     if (st.state == COOP_SES_OFF) {
         snprintf(line, sizeof line, tr("Enter %s's world"), host_name(st));
         ui_sheikah_heading(line, 1);
-        ui::notice("Your save stays as it is. You bring your Link, as of your last save, with hearts, stamina, items and armor. "
-                   "What your Link earns comes back with you when you leave. Progress in the world (shrines, towers, quests, "
+        ui::notice("Your save stays as it is. You bring your character, as of your last save, with health, stamina, items and "
+                   "gear. What your character earns comes back with you when you leave. Progress in the world (areas, quests, "
                    "chests) stays with the host.");
         if (st.error) ui::notice(session_error(st.error), true);
         ImGui::Dummy(ImVec2(0, 6 * ui::k));
@@ -686,7 +686,7 @@ void enter_card(const CoopSessionStatus &st) {
     else
         snprintf(line, sizeof line, "%s",
                  tr(st.state == COOP_SES_ASKING ? "Asking the host for its world..."
-                    : st.state == COOP_SES_PREPARING ? "Preparing your Link..." : "Ready: the game restarts now."));
+                    : st.state == COOP_SES_PREPARING ? "Preparing your character..." : "Ready: the game restarts now."));
     char title[300];
     snprintf(title, sizeof title, tr("Enter %s's world"), host_name(st));
     opt_section(title);
@@ -706,7 +706,7 @@ void session_banner(const CoopSessionStatus &st) {
     opt_section(line);
     opt_info("World", st.state == COOP_SES_LEAVING ? "Leaving: the game restarts as soon as it has saved."
                       : st.connected ? "Connected" : "Reconnecting to the host...",
-             "Your own save waits untouched. What your Link earns here comes back with you; the world's progress stays with the host.");
+             "Your own save waits untouched. What your character earns here comes back with you; the world's progress stays with the host.");
     opt_group_end();
 }
 void session_leave_button(const CoopSessionStatus &st) {
@@ -718,14 +718,14 @@ void session_leave_button(const CoopSessionStatus &st) {
         ImGui::Dummy(ImVec2(0, 10 * ui::k));
         ImVec2 p = ImGui::GetCursorScreenPos();
         float h = ui::text(ImGui::GetWindowDrawList(), ui::F_HELP, p, ui::col::text_secondary,
-                           tr("Save before leaving: what your Link earned up to the last save made here goes home."),
+                           tr("Save before leaving: what your character earned up to the last save made here goes home."),
                            ImGui::GetContentRegionAvail().x, 1.5f);
         ImGui::Dummy(ImVec2(0, h));
     }
     if (ui::confirm("##leave_world", "Leave this world?",
-                    "The game restarts in your own world. You keep your Link's hearts, stamina, items, armor, rupees and horses, as of "
-                    "the last save made here, in a new save of yours. Shrines, towers, quests and chests of this world stay with the "
-                    "host. Your earlier saves stay.",
+                    "The game restarts in your own world. You keep your character's health, stamina, items, gear and currency, as of "
+                    "the last save made here, in a new save of yours. Areas, quests and chests of this world stay with the host. "
+                    "Your earlier saves stay.",
                     "Leave and restart", true) == 1) {
         g_joining = false;
         g_peer_invite = g_peer_internet = g_want_reply = g_just_connect = false;
@@ -1000,7 +1000,7 @@ void coop_voice_audio_options(void) {
 void coop_menu_draw(float scale, bool in_game) {
     init_once();
     opt_begin("##coop", scale);
-    opt_page("Multiplayer", "Explore Hyrule with your friends.", "Experimental");
+    opt_page("Multiplayer", "Explore the world with your friends.", "Experimental");
     if (!coop_menu_available()) {
         coop_menu_leave();
         ui::notice("Co-op is only available for game version 1.9.0. Choose that version on the start screen to use it.");

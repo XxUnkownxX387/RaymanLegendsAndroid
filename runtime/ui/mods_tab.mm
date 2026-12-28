@@ -248,8 +248,8 @@ extern "C" void mods_tab_draw(float scale) {
         for (int i = 0; i < n; i++) dlc_mod |= mods[i].on && strcasestr(mods[i].name, "01007EF00011F001") != NULL;
         if (dlc_mod && !fs_aoc_image()) {
             ImGui::Dummy(ImVec2(0, 18 * ui::k));
-            ui::notice("A mod for the DLC is on, but the DLC isn't set up (Settings > Files > DLC). Mods made "
-                       "with it, like Relics of the Past, close the game at the title screen without it.");
+            ui::notice("A mod that needs downloadable content is on, but that content isn't available. Mods made "
+                       "for it close the game at the title screen without it.");
         }
     }
     {   // BCML mods (.bnp): their merge at the last start failed (they were left out), or what they change that isn't merged

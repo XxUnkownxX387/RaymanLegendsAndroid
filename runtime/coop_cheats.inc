@@ -31,14 +31,14 @@
 
 static const RtCheatInfo cheat_info[CHEAT_COUNT] = {
     [CHEAT_INF_HEALTH] = {"Infinite health",
-                          "Link's hearts don't go down. A single hit bigger than all of his hearts can still end the game.",
-                          "Link"},
+                          "Your health doesn't go down. A single hit bigger than all of your health can still end the game.",
+                          "Player"},
     [CHEAT_ONE_HIT] = {"One-hit KO", "Any damage to an enemy defeats it, bosses included.", "Enemies"},
-    [CHEAT_RUPEES] = {"Rupees don't run out", "What you spend comes back. The game saves the count you have.", "Items"},
+    [CHEAT_RUPEES] = {"Money doesn't run out", "What you spend comes back. The game saves the count you have.", "Items"},
     [CHEAT_ARROWS] = {"Arrows don't run out", "Each kind of arrow keeps its count when you shoot.", "Items"},
     [CHEAT_DURABILITY] = {"Unbreakable gear", "The weapon, bow and shield you have equipped don't wear out.", "Items"},
     [CHEAT_FREEZE_TIME] = {"Freeze time", "The time of day stops. Sleeping still changes it.", "World"},
-    [CHEAT_CLEAR_WEATHER] = {"Clear weather", "No rain, snow or storms in Hyrule's open field.", "World"},
+    [CHEAT_CLEAR_WEATHER] = {"Clear weather", "No rain, snow or storms in the open world.", "World"},
 };
 static const uint16_t cheat_versions[CHEAT_COUNT][2] = {  // (the game versions each cheat's addresses are known for)
     [CHEAT_INF_HEALTH] = {190},  [CHEAT_ONE_HIT] = {190},     [CHEAT_RUPEES] = {190},        [CHEAT_ARROWS] = {190},

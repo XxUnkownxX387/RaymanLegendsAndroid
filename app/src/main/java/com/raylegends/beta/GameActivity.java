@@ -88,19 +88,35 @@ public class GameActivity extends SDLActivity {
      * copiés récursivement (recursiveCopy) dans <filesDir>/res.
      */
     private void copyAssetsResToFiles() throws IOException {
+        copyAssetDirToRes("res");
+        copyAssetDirToRes("licenses");
+    }
+
+    // Copie un répertoire d'assets sous <filesDir>/res : "res" à la racine (ex. res/DejaVuSans.ttf),
+    // "licenses" dans res/licenses/ (ex. res/licenses/runtime.txt, lu par rt_resource).
+    private void copyAssetDirToRes(String assetDir) throws IOException {
         AssetManager am = getAssets();
-        String[] names = am.list("res");
+        String[] names = am.list(assetDir);
         if (names == null || names.length == 0) return;
         File stage = new File(getFilesDir(), ".asset_stage");
-        stage.mkdirs();
-        for (String name : names) {
-            if (name.endsWith("/")) continue;
-            File src = new File(stage, name);
-            src.getParentFile().mkdirs();
-            copyAsset(am, "res/" + name, src);
-        }
-        recursiveCopy(stage, new File(getFilesDir(), "res"));
         deleteRecursively(stage);
+        stage.mkdirs();
+        copyAssetTree(am, assetDir, stage);
+        File res = new File(getFilesDir(), "res");
+        File dest = "res".equals(assetDir) ? res : new File(res, assetDir);
+        recursiveCopy(stage, dest);
+        deleteRecursively(stage);
+    }
+
+    private static void copyAssetTree(AssetManager am, String assetPath, File dst) throws IOException {
+        String[] children = am.list(assetPath);
+        if (children == null || children.length == 0) {
+            dst.getParentFile().mkdirs();
+            copyAsset(am, assetPath, dst);
+            return;
+        }
+        dst.mkdirs();
+        for (String child : children) copyAssetTree(am, assetPath + "/" + child, new File(dst, child));
     }
 
     private static void deleteRecursively(File dir) {
