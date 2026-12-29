@@ -953,6 +953,10 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         FILE *f = NULL;
         char want[128];  // (GAMELIB_ID, and the code mods' fingerprint: runtime/gamelib.c)
         gamelib_expected_id(game_dir, want, sizeof want);
+        // Both ids: the one libmain.so expects (the base id), and the one written in the .id
+        const char *base_id = gamelib_base_id();
+        LOG("[gamebuild] id expected by libmain.so: %s\n", base_id ? base_id : "?");
+        LOG("[gamebuild] id written in %s: %s\n", idp, want);
         if (rename(tmp, lib) != 0 || !(f = fopen(idp, "wb")) || fprintf(f, "%s\n", want) < 0) {
             snprintf(why, why_size, "the game code couldn't be saved");
             ok = false;

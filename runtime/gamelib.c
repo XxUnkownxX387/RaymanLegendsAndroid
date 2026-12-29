@@ -52,6 +52,20 @@ static bool id_matches(const char *lib, const char *game_dir) {
     return !strcmp(id, want);
 }
 
+// The id a library carries, from its .id file (empty if it has none).
+static bool lib_id_of(const char *lib, char *out, size_t cap) {
+    char path[1100];
+    if (cap == 0) return false;
+    snprintf(path, sizeof path, "%s.id", lib);
+    FILE *f = fopen(path, "rb");
+    if (!f) { out[0] = 0; return false; }
+    size_t n = fread(out, 1, cap - 1, f);
+    fclose(f);
+    while (n && (out[n - 1] == '\n' || out[n - 1] == '\r')) n--;
+    out[n] = 0;
+    return true;
+}
+
 static bool exists(const char *p) {
     FILE *f = fopen(p, "rb");
     if (f) fclose(f);
@@ -250,7 +264,13 @@ static const GameLibTables *open_lib(const char *path) {
     if (!entry) { snprintf(g_error, sizeof g_error, "%s: not game code", path); return NULL; }
     const GameLibTables *t = entry();
     if (!t || t->abi != GAMELIB_ABI || !t->id || strcmp(t->id, GAMELIB_ID)) {
-        snprintf(g_error, sizeof g_error, "%s was built for another version", path);
+        // Both ids: the one libmain.so expects (GAMELIB_ID, the base) and the one the library carried
+        // (its embedded id, or its .id).
+        char found[128] = "?";
+        if (t && t->id) snprintf(found, sizeof found, "%s", t->id);
+        else if (!lib_id_of(path, found, sizeof found)) snprintf(found, sizeof found, "?");
+        snprintf(g_error, sizeof g_error,
+                 "%s was built for another version (expected id %s, found id %s)", path, GAMELIB_ID, found);
         return NULL;  // (left loaded: nothing of it runs)
     }
 #ifdef __ANDROID__
@@ -277,7 +297,14 @@ bool gamelib_load(const char *game_dir, char *why, size_t why_size) {
             if (!exists(c[i])) continue;
             bool given = i == 0 && env && *env;  // LARECOMP_GAME_LIB: loaded as given, the library's own id decides
             if (!given && !id_matches(c[i], game_dir)) {
-                snprintf(g_error, sizeof g_error, "%s was built for another version", c[i]);
+                // Both ids: the one the runtime wants for game_dir, and the one the library carried.
+                char found[128] = "?";
+                char want[128];
+                if (!lib_id_of(c[i], found, sizeof found)) snprintf(found, sizeof found, "?");
+                gamelib_expected_id(game_dir, want, sizeof want);
+                snprintf(g_error, sizeof g_error,
+                         "%s was built for another version (expected id %s, found id %s)",
+                         c[i], want, found);
                 continue;
             }
             g_tables = open_lib(c[i]);

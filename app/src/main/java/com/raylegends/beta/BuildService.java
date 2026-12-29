@@ -132,7 +132,10 @@ public class BuildService extends Service {
         }
         if (expected == null) return true;
         String actual = readId(id);
-        return expected.equals(actual);
+        if (actual == null) return false;
+        // The expected id is the base id; a library for a game with code mods carries the
+        // code mods' fingerprint appended (base + "+<hash>").
+        return expected.equals(actual) || actual.startsWith(expected + "+");
     }
 
     private static String readId(File id) {
