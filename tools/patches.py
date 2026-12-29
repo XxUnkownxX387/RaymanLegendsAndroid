@@ -35,9 +35,38 @@ def _tls_check_head(gen, a):
             f'  /* {a:#x}: ldr x9, [x8] + contrôle TLS (tools/patches.py) */')
 
 
+def _tls_free_pre(gen, a, where, word, slot):
+    w = _word(gen, a)
+    assert w == word, hex(w)  # ldr x8, [slot]
+    return ('{ extern void rt_tls_free_pre(Cpu *, const char *, uint64_t, uint64_t, uint32_t); '
+            f'rt_tls_free_pre(c, "{where}", c->x[19], c->x[{slot}], (uint32_t)c->x[8]); '
+            f'uint64_t ea = c->x[{slot}]; uint64_t v = LD64(ea); c->x[8] = (uint64_t)(v); }}'
+            f'  /* {a:#x}: ldr x8, [x{slot}] + trace insertion free-list (tools/patches.py) */')
+
+
+def _tls_free_adf4(gen, a):
+    return _tls_free_pre(gen, a, "0xa0adf4", 0xf94002a8, 21)
+
+
+def _tls_free_b018(gen, a):
+    return _tls_free_pre(gen, a, "0xa0b018", 0xf9400288, 20)
+
+
+def _tls_free_b0a8(gen, a):
+    return _tls_free_pre(gen, a, "0xa0b0a8", 0xf9400288, 20)
+
+
+def _tls_free_b1a0(gen, a):
+    return _tls_free_pre(gen, a, "0xa0b1a0", 0xf94002a8, 21)
+
+
 PATCHES_RAYMAN_1_0_0 = {
     0x7000a0a150: _tls_check_slot,
     0x7000a0a158: _tls_check_head,
+    0x7000a0adf4: _tls_free_adf4,
+    0x7000a0b018: _tls_free_b018,
+    0x7000a0b0a8: _tls_free_b0a8,
+    0x7000a0b1a0: _tls_free_b1a0,
 }
 
 

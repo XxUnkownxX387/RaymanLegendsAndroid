@@ -603,7 +603,11 @@ NVN(nvnCommandBufferCopyTextureToTexture) {  // (cmd, src, srcView, srcRegion, d
     CmdRec *r = record(c, CMD_COPY_TEXTURE_TO_TEXTURE, sizeof t, &s);
     memcpy(r->extra, t, sizeof t);
 }
-PLAIN(nvnCommandBufferCopyBufferToBuffer, CMD_COPY_BUFFER_TO_BUFFER)
+NVN(nvnCommandBufferCopyBufferToBuffer) {  // (cmd, src, dst, size)
+    Snap s = snap(c);
+    rt_gpu_copy_note("cmdbuf.c", "CopyBufferToBuffer", s.x[1], s.x[3], s.x[2], s.x[3]);
+    record(c, CMD_COPY_BUFFER_TO_BUFFER, 0, &s);
+}
 NVN(nvnCommandBufferDownsample) {
     Snap s = snap(c);
     TexRef t[2] = {{0}};
@@ -640,6 +644,7 @@ NVN(nvnCommandBufferUpdateUniformBuffer) {
     extern void vk_ubo_inline_mark(uint64_t addr, uint64_t size);
     vk_ubo_inline_mark(A(1) + A(3), A(4));  // (that range stays copied per draw: vulkan/exec.c ubo_direct)
 #endif
+    rt_gpu_copy_note("cmdbuf.c", "UpdateUniformBuffer", A(5), A(4), A(1) + A(3), A(4));
     record_copy(c, CMD_UPDATE_UNIFORM_BUFFER, 5, (uint32_t)A(4));
 }
 

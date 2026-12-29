@@ -867,19 +867,277 @@ static void tls_hex_words(uint64_t addr, int words, char *out) {
     out[n] = '\0';
 }
 
+// ---- class 46 free-list insertion history and GPU-copy overlap diagnostics
+// Observation only: these hooks record what the allocator and GPU copies touch; they never alter
+// the free list or any copy. Class 46 blocks are 1792 (0x700) bytes = 16 records of 112 (0x70).
+#define TLS_FREE_RING 256
+#define TLS_FREE_FRAMES 16
+#define TLS_FREE_STACK 8
+#define TLS_FREE_SNAP 128
+typedef struct {
+    uint64_t seq, block, slot, old_head;
+    uint64_t thread_id, thread_handle, tpidr;
+    uint64_t lr, sp, fp;
+    uint64_t frames[TLS_FREE_FRAMES], stack[TLS_FREE_STACK];
+    int nframes;
+    uint8_t before[TLS_FREE_SNAP];
+    int before_ok;
+    int duplicate;
+    uint64_t dup_seq;
+    const char *where;
+} TlsFreeRec;
+static TlsFreeRec tls_free_ring[TLS_FREE_RING];
+static uint64_t tls_free_seq;
+static int tls_free_next, tls_free_count;
+static pthread_mutex_t tls_free_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned tls_dup_logs;
+
+#define GPU_COPY_RING 4096
+typedef struct {
+    uint64_t seq, src, src_len, dst, dst_len;
+    const char *where, *what;
+} GpuCopyRec;
+static GpuCopyRec gpu_copy_ring[GPU_COPY_RING];
+static uint64_t gpu_copy_seq;
+static int gpu_copy_next, gpu_copy_count;
+static pthread_mutex_t gpu_copy_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t tls_watch_lo, tls_watch_hi;
+static unsigned tls_watch_live_logs;
+static bool tls_suspect_logged;
+
+static uint64_t tls_range_end(uint64_t a, uint64_t n) {
+    return n > ~0ull - a ? ~0ull : a + n;
+}
+static bool tls_range_overlap(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) {
+    if (!an || !bn) return false;
+    return a < tls_range_end(b, bn) && b < tls_range_end(a, an);
+}
+static bool tls_guest_range(uint64_t a, uint64_t n) {
+    return n && a >= GUEST_LO && a <= GUEST_HI && n <= GUEST_HI - a;
+}
+static void tls_hex_bytes(const uint8_t *p, size_t n, char *out) {
+    static const char h[] = "0123456789abcdef";
+    for (size_t i = 0; i < n; i++) {
+        out[2 * i] = h[p[i] >> 4];
+        out[2 * i + 1] = h[p[i] & 15];
+    }
+    out[2 * n] = '\0';
+}
+
+// Every free-list insertion site calls this before reading the old head and writing block[0] = old.
+// Only class 46 is kept, with the 128 bytes at block as they are before that write.
+void rt_tls_free_pre(Cpu *c, const char *where, uint64_t block, uint64_t slot, uint32_t cls) {
+    if (cls != 46 || !c) return;
+    const KThread *kt = t_cur;
+    TlsFreeRec r;
+    memset(&r, 0, sizeof r);
+    r.block = block;
+    r.slot = slot;
+    r.thread_id = kt ? kt->id : 0;
+    r.thread_handle = kt ? kt->handle : 0;
+    r.tpidr = c->tpidr;
+    r.lr = c->x[30];
+    r.sp = c->sp;
+    r.fp = c->x[29];
+    r.where = where ? where : "?";
+    if (tls_guest_range(slot, 8)) r.old_head = *(const volatile uint64_t *)(uintptr_t)slot;
+    uint64_t fp = r.fp;
+    for (int i = 0; i < TLS_FREE_FRAMES && fp >= GUEST_LO && fp <= GUEST_HI - 16 && !(fp & 7); i++) {
+        uint64_t next = *(const volatile uint64_t *)(uintptr_t)fp;
+        uint64_t ret = *(const volatile uint64_t *)(uintptr_t)(fp + 8);
+        r.frames[r.nframes++] = ret;
+        if (next <= fp) break;
+        fp = next;
+    }
+    if (tls_guest_range(r.sp, TLS_FREE_STACK * 8))
+        memcpy(r.stack, (const void *)(uintptr_t)r.sp, sizeof r.stack);
+    if (tls_guest_range(block, TLS_FREE_SNAP)) {
+        memcpy(r.before, (const void *)(uintptr_t)block, sizeof r.before);
+        r.before_ok = 1;
+    }
+    pthread_mutex_lock(&tls_free_lock);
+    for (int i = 0; i < tls_free_count; i++) {
+        int idx = (tls_free_next - 1 - i + TLS_FREE_RING) % TLS_FREE_RING;
+        if (block && tls_free_ring[idx].block == block) {
+            r.duplicate = 1;
+            r.dup_seq = tls_free_ring[idx].seq;
+            break;
+        }
+    }
+    r.seq = ++tls_free_seq;
+    tls_free_ring[tls_free_next] = r;
+    tls_free_next = (tls_free_next + 1) % TLS_FREE_RING;
+    if (tls_free_count < TLS_FREE_RING) tls_free_count++;
+    pthread_mutex_unlock(&tls_free_lock);
+    if (r.duplicate) {
+        unsigned n = __atomic_add_fetch(&tls_dup_logs, 1, __ATOMIC_RELAXED);
+        if (n < 33 || !(n & 255)) {
+            char line[384];
+            snprintf(line, sizeof line,
+                     "[tls-free] DOUBLE FREE class=46 block=%016llx where=%s seq=%llu prev_seq=%llu thread=%llu/%x "
+                     "lr=%016llx sp=%016llx slot=%016llx old_head=%016llx duplicate_total=%u",
+                     (unsigned long long)block, r.where, (unsigned long long)r.seq,
+                     (unsigned long long)r.dup_seq, (unsigned long long)r.thread_id, r.thread_handle,
+                     (unsigned long long)r.lr, (unsigned long long)r.sp, (unsigned long long)r.slot,
+                     (unsigned long long)r.old_head, n);
+            tls_log_line(line);
+        }
+    }
+}
+
+// Record a GPU/CPU copy that touches guest memory (or an active suspect watch range). Keeping
+// the host-copy noise out of the ring leaves room for the guest-heap transfers around a crash.
+void rt_gpu_copy_note(const char *where, const char *what, uint64_t src, uint64_t src_len,
+                      uint64_t dst, uint64_t dst_len) {
+    if (!src_len && !dst_len) return;
+    bool guest = tls_guest_range(src, src_len) || tls_guest_range(dst, dst_len) ||
+                 tls_range_overlap(src, src_len, GUEST_LO, GUEST_HI - GUEST_LO) ||
+                 tls_range_overlap(dst, dst_len, GUEST_LO, GUEST_HI - GUEST_LO);
+    uint64_t wlo, whi, seq = 0;
+    bool hit_s, hit_d, recorded = false;
+    pthread_mutex_lock(&gpu_copy_lock);
+    wlo = tls_watch_lo, whi = tls_watch_hi;
+    hit_s = wlo < whi && tls_range_overlap(src, src_len, wlo, whi - wlo);
+    hit_d = wlo < whi && tls_range_overlap(dst, dst_len, wlo, whi - wlo);
+    if (guest || hit_s || hit_d) {
+        GpuCopyRec r = {.seq = ++gpu_copy_seq, .src = src, .src_len = src_len, .dst = dst, .dst_len = dst_len,
+                        .where = where ? where : "?", .what = what ? what : "?"};
+        seq = r.seq;
+        gpu_copy_ring[gpu_copy_next] = r;
+        gpu_copy_next = (gpu_copy_next + 1) % GPU_COPY_RING;
+        if (gpu_copy_count < GPU_COPY_RING) gpu_copy_count++;
+        recorded = true;
+    }
+    pthread_mutex_unlock(&gpu_copy_lock);
+    if (recorded && (hit_s || hit_d)) {
+        unsigned n = __atomic_add_fetch(&tls_watch_live_logs, 1, __ATOMIC_RELAXED);
+        if (n <= 256 || !(n & 255)) {
+            char line[512];
+            snprintf(line, sizeof line,
+                     "[gpu-copy] live seq=%llu where=%s what=%s src=%016llx+%llu dst=%016llx+%llu "
+                     "watch=[%016llx,%016llx) hit=%s%s live_total=%u",
+                     (unsigned long long)seq, where ? where : "?", what ? what : "?",
+                     (unsigned long long)src, (unsigned long long)src_len,
+                     (unsigned long long)dst, (unsigned long long)dst_len,
+                     (unsigned long long)wlo, (unsigned long long)whi,
+                     hit_s ? "src" : "", hit_d ? (hit_s ? "+dst" : "dst") : "", n);
+            tls_log_line(line);
+        }
+    }
+}
+
+static void tls_log_free_record(const TlsFreeRec *r) {
+    char line[512], frames[TLS_FREE_FRAMES * 17 + 1], stack[TLS_FREE_STACK * 17 + 1], hex[2 * 64 + 1];
+    snprintf(line, sizeof line,
+             "[tls-free] entry #%llu where=%s block=%016llx slot=%016llx old_head=%016llx class=46 "
+             "thread=%llu/%x tpidr=%016llx double_free=%d dup_seq=%llu lr=%016llx sp=%016llx fp=%016llx before_ok=%d",
+             (unsigned long long)r->seq, r->where, (unsigned long long)r->block,
+             (unsigned long long)r->slot, (unsigned long long)r->old_head,
+             (unsigned long long)r->thread_id, r->thread_handle, (unsigned long long)r->tpidr,
+             r->duplicate, (unsigned long long)r->dup_seq, (unsigned long long)r->lr,
+             (unsigned long long)r->sp, (unsigned long long)r->fp, r->before_ok);
+    tls_log_line(line);
+    frames[0] = 0;
+    for (int i = 0; i < r->nframes; i++) {
+        int o = (int)strlen(frames);
+        snprintf(frames + o, sizeof frames - (size_t)o, "%s%016llx", i ? " " : "",
+                 (unsigned long long)r->frames[i]);
+    }
+    snprintf(line, sizeof line, "[tls-free] entry #%llu frames(%d) [lr=%016llx]%s%s",
+             (unsigned long long)r->seq, r->nframes, (unsigned long long)r->lr,
+             r->nframes ? " " : "", r->nframes ? frames : "(none readable)");
+    tls_log_line(line);
+    stack[0] = 0;
+    for (int i = 0; i < TLS_FREE_STACK; i++) {
+        int o = (int)strlen(stack);
+        snprintf(stack + o, sizeof stack - (size_t)o, "%s%016llx", i ? " " : "",
+                 (unsigned long long)r->stack[i]);
+    }
+    snprintf(line, sizeof line, "[tls-free] entry #%llu stack[sp..sp+63]=%s",
+             (unsigned long long)r->seq, stack);
+    tls_log_line(line);
+    if (r->before_ok) {
+        for (int k = 0; k < TLS_FREE_SNAP; k += 64) {
+            tls_hex_bytes(r->before + k, 64, hex);
+            snprintf(line, sizeof line, "[tls-free] entry #%llu before[%d:%d]=%s",
+                     (unsigned long long)r->seq, k, k + 64, hex);
+            tls_log_line(line);
+        }
+    } else {
+        snprintf(line, sizeof line, "[tls-free] entry #%llu before=unreadable", (unsigned long long)r->seq);
+        tls_log_line(line);
+    }
+}
+
+static void tls_report_free_history(uint64_t x8) {
+    int total = 0, dups = 0;
+    pthread_mutex_lock(&tls_free_lock);
+    for (int i = 0; i < tls_free_count; i++) {
+        int idx = (tls_free_next - tls_free_count + i + TLS_FREE_RING) % TLS_FREE_RING;
+        if (tls_free_ring[idx].block == x8) {
+            total++;
+            if (tls_free_ring[idx].duplicate) dups++;
+        }
+    }
+    char line[512];
+    snprintf(line, sizeof line,
+             "[suspect] free-history x8=%016llx class=46 entries=%d double_free=%d ring=%d/%d",
+             (unsigned long long)x8, total, (dups || total > 1) ? 1 : 0, tls_free_count, TLS_FREE_RING);
+    tls_log_line(line);
+    for (int i = 0; i < tls_free_count; i++) {
+        int idx = (tls_free_next - tls_free_count + i + TLS_FREE_RING) % TLS_FREE_RING;
+        if (tls_free_ring[idx].block == x8) tls_log_free_record(&tls_free_ring[idx]);
+    }
+    pthread_mutex_unlock(&tls_free_lock);
+}
+
+static void tls_report_gpu_history(uint64_t lo, uint64_t hi) {
+    int matches = 0;
+    pthread_mutex_lock(&gpu_copy_lock);
+    for (int i = 0; i < gpu_copy_count; i++) {
+        int idx = (gpu_copy_next - gpu_copy_count + i + GPU_COPY_RING) % GPU_COPY_RING;
+        const GpuCopyRec *r = &gpu_copy_ring[idx];
+        if (tls_range_overlap(r->src, r->src_len, lo, hi - lo) ||
+            tls_range_overlap(r->dst, r->dst_len, lo, hi - lo))
+            matches++;
+    }
+    char line[512];
+    snprintf(line, sizeof line,
+             "[gpu-copy] suspect-history watch=[%016llx,%016llx) overlaps=%d ring=%d/%d",
+             (unsigned long long)lo, (unsigned long long)hi, matches, gpu_copy_count, GPU_COPY_RING);
+    tls_log_line(line);
+    for (int i = 0; i < gpu_copy_count; i++) {
+        int idx = (gpu_copy_next - gpu_copy_count + i + GPU_COPY_RING) % GPU_COPY_RING;
+        const GpuCopyRec *r = &gpu_copy_ring[idx];
+        bool hs = tls_range_overlap(r->src, r->src_len, lo, hi - lo);
+        bool hd = tls_range_overlap(r->dst, r->dst_len, lo, hi - lo);
+        if (!hs && !hd) continue;
+        snprintf(line, sizeof line,
+                 "[gpu-copy] suspect-hist seq=%llu where=%s what=%s src=%016llx+%llu dst=%016llx+%llu "
+                 "watch=[%016llx,%016llx) hit=%s%s",
+                 (unsigned long long)r->seq, r->where, r->what,
+                 (unsigned long long)r->src, (unsigned long long)r->src_len,
+                 (unsigned long long)r->dst, (unsigned long long)r->dst_len,
+                 (unsigned long long)lo, (unsigned long long)hi,
+                 hs ? "src" : "", hd ? (hs ? "+dst" : "dst") : "");
+        tls_log_line(line);
+    }
+    pthread_mutex_unlock(&gpu_copy_lock);
+}
+
 // Watch the free-list head value loaded by the patched "ldr x9, [x8]" (tools/patches.py).
 // Called right after the load, so c->x[9] holds the loaded value: if it is non-null but
 // invalid (misaligned or outside the guest window), log once. The log reports the source
 // block x8 (not the slot x19), x9, the class, the thread, the guest LR, and the memory
-// around x8 (64 bytes before, 128 from). The zone around x8 is only read after it is
-// verified to lie inside the guest window, so a bogus x8 cannot crash the host.
+// around x8 (64 bytes before, 128 from). Then dump every recent class-46 free of x8, flag a
+// double free, give the class-46 block geometry, watch [x8, x8+224), and list overlapping
+// GPU copies from the recent ring (live overlaps keep being logged afterwards).
 void rt_tls_write_watch(Cpu *c) {
     const uint64_t x9 = c->x[9];
     if (x9 == 0) return;
     if ((x9 & 7) == 0 && x9 >= GUEST_LO && x9 <= GUEST_HI - 8) return;
-    static int logged;
-    if (logged) return;
-    logged = 1;
+    if (tls_suspect_logged) return;
+    tls_suspect_logged = true;
     const uint64_t x8 = c->x[8];
     const uint32_t cls = (uint32_t)c->x[11];
     const KThread *kt = t_cur;
@@ -887,7 +1145,7 @@ void rt_tls_write_watch(Cpu *c) {
     const uint64_t lr = c->x[30];
     // The dump covers [x8-64, x8-1] (64 bytes) and [x8, x8+127] (128 bytes); only
     // read it once the whole range is inside the guest window.
-    const bool zone_ok = x8 >= GUEST_LO + 64 && x8 + 128 <= GUEST_HI;
+    const bool zone_ok = x8 >= GUEST_LO + 64 && x8 <= GUEST_HI - 128;
     char line[640];
     char before[8 * 16 + 1];
     char from[16 * 16 + 1];
@@ -903,6 +1161,32 @@ void rt_tls_write_watch(Cpu *c) {
         }
     }
     tls_log_line(line);
+    uint64_t watch_lo = x8, watch_hi = x8 <= ~0ull - 224 ? x8 + 224 : ~0ull;
+    pthread_mutex_lock(&gpu_copy_lock);
+    tls_watch_lo = watch_lo;
+    tls_watch_hi = watch_hi;
+    tls_watch_live_logs = 0;
+    pthread_mutex_unlock(&gpu_copy_lock);
+    snprintf(line, sizeof line,
+             "[suspect] class=46 block_size=1792(0x700) record_size=112(0x70) records=16 "
+             "watch=[%016llx,%016llx) run_addr=%016llx matches_0x369201700=%d",
+             (unsigned long long)watch_lo, (unsigned long long)watch_hi,
+             (unsigned long long)x8, x8 == 0x369201700ull ? 1 : 0);
+    tls_log_line(line);
+    tls_report_free_history(x8);
+    tls_report_gpu_history(watch_lo, watch_hi);
+}
+
+static void tls_diag_reset(void) {
+    pthread_mutex_lock(&tls_free_lock);
+    memset(tls_free_ring, 0, sizeof tls_free_ring);
+    tls_free_seq = 0, tls_free_next = tls_free_count = 0, tls_dup_logs = 0;
+    pthread_mutex_unlock(&tls_free_lock);
+    pthread_mutex_lock(&gpu_copy_lock);
+    memset(gpu_copy_ring, 0, sizeof gpu_copy_ring);
+    gpu_copy_seq = 0, gpu_copy_next = gpu_copy_count = 0;
+    tls_watch_lo = tls_watch_hi = 0, tls_watch_live_logs = 0, tls_suspect_logged = false;
+    pthread_mutex_unlock(&gpu_copy_lock);
 }
 
 // ------------------------------------------------------------------ mutex / condvar (Horizon semantics)
@@ -1809,6 +2093,7 @@ void kernel_reset(void) {
     tls_next = TLS_BASE;
     next_thread_id = 0x50;
     g_rt_unwind = 0;
+    tls_diag_reset();
     pthread_mutex_unlock(&g_klock);
 }
 

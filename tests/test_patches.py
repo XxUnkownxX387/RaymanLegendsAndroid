@@ -30,7 +30,10 @@ class PatchTests(unittest.TestCase):
     BUILD = patches.BUILD_RAYMAN_MAIN
 
     def test_build_id_gate(self) -> None:
-        self.assertEqual(set(patches.patches_for(self.BUILD)), {0x7000a0a150, 0x7000a0a158})
+        self.assertEqual(
+            set(patches.patches_for(self.BUILD)),
+            {0x7000a0a150, 0x7000a0a158, 0x7000a0adf4, 0x7000a0b018, 0x7000a0b0a8, 0x7000a0b1a0},
+        )
         self.assertEqual(patches.patches_for("00000000000000000000000000000000"), {})
         self.assertEqual(patches.patches_for(""), {})
 
@@ -48,13 +51,28 @@ class PatchTests(unittest.TestCase):
         self.assertLess(slot.index("kernel_tls_check_slot"), slot.index("LD64"))
         self.assertLess(head.index("kernel_tls_check_head"), head.index("LD64"))
 
-    def test_tls_patch_rejects_wrong_instruction(self) -> None:
-        gen = FakeGen(self.BUILD, {0xa0a150: 0x00000000, 0xa0a158: 0x00000000})
+    def test_free_insertion_patches_trace_before_original_load(self) -> None:
+        sites = {
+            0x7000a0adf4: ("0xa0adf4", 0xf94002a8, 21),
+            0x7000a0b018: ("0xa0b018", 0xf9400288, 20),
+            0x7000a0b0a8: ("0xa0b0a8", 0xf9400288, 20),
+            0x7000a0b1a0: ("0xa0b1a0", 0xf94002a8, 21),
+        }
+        gen = FakeGen(self.BUILD, {a - 0x7000000000: word for a, (_, word, _) in sites.items()})
         table = patches.patches_for(self.BUILD)
-        with self.assertRaises(AssertionError):
-            table[0x7000a0a150](gen, 0x7000a0a150)
-        with self.assertRaises(AssertionError):
-            table[0x7000a0a158](gen, 0x7000a0a158)
+        for addr, (where, word, slot) in sites.items():
+            src = table[addr](gen, addr)
+            call = f'rt_tls_free_pre(c, "{where}", c->x[19], c->x[{slot}], (uint32_t)c->x[8])'
+            self.assertIn(call, src)
+            self.assertIn(f"uint64_t ea = c->x[{slot}]; uint64_t v = LD64(ea); c->x[8] = (uint64_t)(v);", src)
+            self.assertLess(src.index("rt_tls_free_pre"), src.index("LD64(ea)"))
+
+    def test_tls_patch_rejects_wrong_instruction(self) -> None:
+        gen = FakeGen(self.BUILD, {0xa0a150: 0, 0xa0a158: 0, 0xa0adf4: 0, 0xa0b018: 0, 0xa0b0a8: 0, 0xa0b1a0: 0})
+        table = patches.patches_for(self.BUILD)
+        for addr in (0x7000a0a150, 0x7000a0a158, 0x7000a0adf4, 0x7000a0b018, 0x7000a0b0a8, 0x7000a0b1a0):
+            with self.assertRaises(AssertionError):
+                table[addr](gen, addr)
 
 
 if __name__ == "__main__":

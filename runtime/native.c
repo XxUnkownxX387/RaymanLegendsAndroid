@@ -632,10 +632,32 @@ static int trace_output160_load(Cpu *c) { trace_output160(c->x[20], c->x[24], c-
 // +0xa0a158: ldr x9,[x8]). Report only (return 0 = run the original instruction).
 static int check_tls_slot_100(Cpu *c) { kernel_tls_check_slot(c, "0xa0a150"); return 0; }
 static int check_tls_head_100(Cpu *c) { kernel_tls_check_head(c, "0xa0a158"); return 0; }
+// Free-list insertion sites (tools/patches.py, the same four ldr x8,[slot] loads): record class-46
+// frees before block[0] is overwritten; return 0 so the original load runs and nothing is changed.
+static int trace_tls_free_adf4_100(Cpu *c) {
+    rt_tls_free_pre(c, "0xa0adf4", c->x[19], c->x[21], (uint32_t)c->x[8]);
+    return 0;
+}
+static int trace_tls_free_b018_100(Cpu *c) {
+    rt_tls_free_pre(c, "0xa0b018", c->x[19], c->x[20], (uint32_t)c->x[8]);
+    return 0;
+}
+static int trace_tls_free_b0a8_100(Cpu *c) {
+    rt_tls_free_pre(c, "0xa0b0a8", c->x[19], c->x[20], (uint32_t)c->x[8]);
+    return 0;
+}
+static int trace_tls_free_b1a0_100(Cpu *c) {
+    rt_tls_free_pre(c, "0xa0b1a0", c->x[19], c->x[21], (uint32_t)c->x[8]);
+    return 0;
+}
 typedef struct { int version; uint64_t addr, alt; uint32_t word; int (*fn)(Cpu *); const char *what; } Fix;
 static const Fix fixes[] = {  // (canonical addresses, 0x7000000000 + the offset in main)
     {100, 0x7000a0a150, 0, 0xf9400268, check_tls_slot_100, "TLS free-list slot check"},
     {100, 0x7000a0a158, 0, 0xf9400109, check_tls_head_100, "TLS free-list head check"},
+    {100, 0x7000a0adf4, 0, 0xf94002a8, trace_tls_free_adf4_100, "TLS free-list insertion trace (a0adf4)"},
+    {100, 0x7000a0b018, 0, 0xf9400288, trace_tls_free_b018_100, "TLS free-list insertion trace (a0b018)"},
+    {100, 0x7000a0b0a8, 0, 0xf9400288, trace_tls_free_b0a8_100, "TLS free-list insertion trace (a0b0a8)"},
+    {100, 0x7000a0b1a0, 0, 0xf94002a8, trace_tls_free_b1a0_100, "TLS free-list insertion trace (a0b1a0)"},
     {100, 0x70010c1aa0, 0x70010c1ad8, 0xf9400008, fix_clustered_100, "ClusteredRenderer teardown"},
     {100, 0x7000c4f4d4, 0, 0xf9412269, fix_ticks_100, "frame duration"},
     {100, 0x7000d5dce0, 0, 0xf9404500, fix_tag_null, "tag check, no target yet"},

@@ -1570,6 +1570,7 @@ void vk_readback_ready(uint64_t size) {
 }
 
 VkSpan vk_transient_copy(const void *data, uint64_t size, uint64_t align) {
+    if (size) rt_gpu_copy_note("exec.c", "vk_transient_copy", (uint64_t)(uintptr_t)data, size, 0, 0);
     VkSpan s = vk_transient(size ? size : 16, align);
     if (size) memcpy(s.ptr, data, size);
     return s;
@@ -2919,9 +2920,14 @@ static void wb_apply(uint64_t done) {
         WbEntry *e = &wb_ent[ready[r]];
         vmaInvalidateAllocation(g_vk.vma, wb_mem, (VkDeviceSize)e->off, e->size);
         if (e->pitch)
-            for (uint32_t y = 0; y < e->hb; y++)
+            for (uint32_t y = 0; y < e->hb; y++) {
+                rt_gpu_copy_note("exec.c", "wb_apply_row", 0, 0, e->addr + (uint64_t)y * e->pitch, (size_t)e->wb * e->bpb);
                 memcpy((uint8_t *)(uintptr_t)(e->addr + y * e->pitch), wb_ptr + (size_t)e->off + (size_t)y * e->wb * e->bpb, (size_t)e->wb * e->bpb);
-        else tegra_swizzle(wb_ptr + (size_t)e->off, (uint8_t *)(uintptr_t)e->addr, e->wb, e->hb, 1, e->bpb, e->bh, 0);
+            }
+        else {
+            rt_gpu_copy_note("exec.c", "wb_apply_swizzle", 0, 0, e->addr, (uint64_t)e->wb * e->hb * e->bpb);
+            tegra_swizzle(wb_ptr + (size_t)e->off, (uint8_t *)(uintptr_t)e->addr, e->wb, e->hb, 1, e->bpb, e->bh, 0);
+        }
         {   // LARECOMP_LOG_WB_NAN=1: the auto exposure's small targets - inf / NaN in them, and a black frame (the
             // 2x2 luminance of the previous image near 0) with the 12x1 parameters and the 1x1 average at that point
             static int on = -1;
@@ -6741,6 +6747,7 @@ static bool cbwin_bind(int stage, int k, uint64_t addr, uint64_t size, VkDescrip
     if (!use_snap && !placed_ok) return false;
     uint64_t rows = cbwin_rows(addr, size), first = rows & ((1ull << 48) - 1), n = (rows >> 48) + 1;
     if (!rows) return false;
+    rt_gpu_copy_note("exec.c", "cbwin_patch_rows", first, n * 16, 0, 0);
     memcpy(cbw_patch[stage].rows, (const void *)(uintptr_t)first, n * 16);
     cbw_patch[stage].m[0] = (uint32_t)k + 1;
     cbw_patch[stage].m[1] = (uint32_t)((first - addr) >> 4);
@@ -7148,7 +7155,10 @@ static void gfast_prepare(VkCommandBuffer cb) {
     int nback, m = gfast_copy_build(all, na, r, nw, GFAST_SIZE, GMAP_MAX, gmap_tab, in, gfast_back, &nback);
     if (!m) return;  // (nothing, or too much: the heap as before)
     VkBufferCopy cp[GMAP_MAX];
-    for (int i = 0; i < m; i++) cp[i] = (VkBufferCopy){in[i].heap, in[i].buf, in[i].size};
+    for (int i = 0; i < m; i++) {
+        cp[i] = (VkBufferCopy){in[i].heap, in[i].buf, in[i].size};
+        rt_gpu_copy_note("exec.c", "gfast_prepare", HEAP_BASE + in[i].heap, in[i].size, 0, 0);
+    }
     if (getenv("LARECOMP_LOG_GFAST")) {  // (debug) =<shader code address hex>: that shader's first tables
         static int nlog;
         if (st.program->stages[5].code_addr == strtoull(getenv("LARECOMP_LOG_GFAST"), NULL, 16) && nlog++ < 40) {
@@ -7193,7 +7203,10 @@ static void gfast_finish(VkCommandBuffer cb) {
 #endif
     if (!gfast_n) return;
     VkBufferCopy back[GMAP_MAX];
-    for (int i = 0; i < gfast_nback; i++) back[i] = (VkBufferCopy){gfast_back[i].buf, gfast_back[i].heap, gfast_back[i].size};
+    for (int i = 0; i < gfast_nback; i++) {
+        back[i] = (VkBufferCopy){gfast_back[i].buf, gfast_back[i].heap, gfast_back[i].size};
+        rt_gpu_copy_note("exec.c", "gfast_finish", 0, 0, HEAP_BASE + gfast_back[i].heap, gfast_back[i].size);
+    }
     vk_full_barrier(cb);
     if (gfast_nback) copy_buffer(cb, gfast_buf, gmem_buf, (uint32_t)gfast_nback, back);
     vk_full_barrier(cb);
@@ -7342,6 +7355,7 @@ static void gcopy_retire(uint64_t done) {
     int k = 0;
     for (int i = 0; i < gc_nback; i++) {
         if (gc_back[i].seq <= done) {
+            rt_gpu_copy_note("exec.c", "gcopy_retire", 0, 0, gc_back[i].addr, gc_back[i].len);
             if (!gc_back[i].shadow) {
                 if (gc_back[i].pre) {
                     gcopy_back_changed((uint8_t *)(uintptr_t)gc_back[i].addr, gc_back[i].src, gc_back[i].pre, gc_back[i].len);
@@ -7549,6 +7563,7 @@ static void gres_sync(GaRes *e) {
         for (uint64_t k = s0 / 256; k < (s0 + n + 255) / 256; k++) e->bseq[k] = pend;
         pthread_mutex_unlock(&gc_lock);
         if (!n) continue;
+        rt_gpu_copy_note("exec.c", "gres_sync", (uint64_t)(uintptr_t)(g + s0), n, 0, 0);
         VkBufferCopy cp = {sp.off, e->off + s0, n};
         copy_buffer(up, sp.buf, ga_buf, 1, &cp);
         stat_gres_sync += n;
@@ -7662,6 +7677,7 @@ static GaRes *gres_get(uint64_t lo, uint64_t hi, bool create) {
     if (!shadow || !bseq) { free(shadow); free(bseq); if (slot == ga_nres - 1) ga_nres--; return NULL; }
     const uint8_t *g = (const uint8_t *)(uintptr_t)(HEAP_BASE + ulo);
     *n = (GaRes){ulo, uhi, at, renderer_present_count() + 1, shadow, true, bseq};  // (synced: this frame)
+    rt_gpu_copy_note("exec.c", "gres_get", (uint64_t)(uintptr_t)g, len, 0, 0);
     memcpy(shadow, g, len);
     memcpy(ga_ptr + n->off, shadow, len);  // (a new slot: nothing on the GPU uses it yet; the same bytes as the shadow)
     ga_wrote(n->off, len);
@@ -7824,6 +7840,7 @@ static uint64_t ga_load_copy(uint64_t at, uint64_t size) {
         return cache[slot].off;
     uint64_t off = ga_ring(size);
     if (off == ~0ull) return off;
+    rt_gpu_copy_note("exec.c", "ga_load_copy", (uint64_t)(uintptr_t)src, size, 0, 0);
     memcpy(ga_ptr + off, src, size);
     ga_wrote(off, size);
     cache[slot].at = at; cache[slot].size = size; cache[slot].off = off;
@@ -8115,6 +8132,7 @@ static bool cs_snap_prepare(void) {
     uint64_t off = 0;
     for (int i = 0; i < m; i++) {
         uint64_t len = r[i].hi - r[i].lo;
+        rt_gpu_copy_note("exec.c", "cs_snap_prepare", HEAP_BASE + r[i].lo, len, 0, 0);
         memcpy((uint8_t *)gc_span.ptr + off, (const void *)(uintptr_t)(HEAP_BASE + r[i].lo), len);
         gmap_tab[i * 4 + 0] = (uint32_t)r[i].lo;
         gmap_tab[i * 4 + 1] = (uint32_t)len;
@@ -8130,8 +8148,10 @@ static bool cs_snap_prepare(void) {
 static void cs_snap_finish(VkCommandBuffer cb, bool store) {
     if (store && cs_snap_n) {
         VkBufferCopy back[GMAP_MAX];
-        for (int i = 0; i < cs_snap_n; i++)
+        for (int i = 0; i < cs_snap_n; i++) {
             back[i] = (VkBufferCopy){gc_span.off + cs_snap_off[i], cs_snap_r[i].lo, cs_snap_r[i].hi - cs_snap_r[i].lo};
+            rt_gpu_copy_note("exec.c", "cs_snap_finish", 0, 0, HEAP_BASE + cs_snap_r[i].lo, cs_snap_r[i].hi - cs_snap_r[i].lo);
+        }
         vk_full_barrier(cb);
         copy_buffer(cb, gc_span.buf, gmem_buf, (uint32_t)cs_snap_n, back);
         vk_full_barrier(cb);
@@ -8167,6 +8187,7 @@ static bool gsnap_prepare(void) {
     uint64_t off = 0;
     for (int i = 0; i < m; i++) {
         uint64_t len = r[i].hi - r[i].lo;
+        rt_gpu_copy_note("exec.c", "gsnap_prepare", HEAP_BASE + r[i].lo, len, 0, 0);
         memcpy((uint8_t *)gc_span.ptr + off, (const void *)(uintptr_t)(HEAP_BASE + r[i].lo), len);
         gmap_tab[i * 4 + 0] = (uint32_t)r[i].lo;
         gmap_tab[i * 4 + 1] = (uint32_t)len;
@@ -8286,6 +8307,7 @@ static void gcopy_prepare(unsigned stage_mask, bool store) {
     pthread_mutex_lock(&gc_lock);
     for (int i = 0; i < m; i++) {
         uint64_t len = r[i].hi - r[i].lo;
+        rt_gpu_copy_note("exec.c", "gcopy_prepare", HEAP_BASE + r[i].lo, len, 0, 0);
         memcpy((uint8_t *)gc_span.ptr + off, (const void *)(uintptr_t)(HEAP_BASE + r[i].lo), len);
         gmap_tab[i * 4 + 0] = (uint32_t)r[i].lo;
         gmap_tab[i * 4 + 1] = (uint32_t)len;
@@ -8555,12 +8577,16 @@ void vc_flush(void) {
             if (nc == 64) { nc = 1; cp[0] = (VkBufferCopy){e->lo, 0, e->hi - e->lo}; break; }  // (scattered: the whole range)
             cp[nc++] = (VkBufferCopy){o, o - e->lo, VC_PAGE};
         }
-        if (nc && gmem_buf) copy_buffer(cb, gmem_buf, e->buf, (uint32_t)nc, cp);
-        else if (nc) {  // (copy mode: no heap buffer - the written pages go through the upload ring)
+        if (nc && gmem_buf) {
+            for (int k = 0; k < nc; k++)
+                rt_gpu_copy_note("exec.c", "vc_flush_gpu", HEAP_BASE + cp[k].srcOffset, cp[k].size, 0, 0);
+            copy_buffer(cb, gmem_buf, e->buf, (uint32_t)nc, cp);
+        } else if (nc) {  // (copy mode: no heap buffer - the written pages go through the upload ring)
             uint64_t tot = 0, o = 0;
             for (int k = 0; k < nc; k++) tot += cp[k].size;
             VkSpan sp = vk_transient(tot, 256);
             for (int k = 0; k < nc; k++) {
+                rt_gpu_copy_note("exec.c", "vc_flush_copy", HEAP_BASE + cp[k].srcOffset, cp[k].size, 0, 0);
                 memcpy((uint8_t *)sp.ptr + o, (const void *)(uintptr_t)(HEAP_BASE + cp[k].srcOffset), cp[k].size);
                 cp[k].srcOffset = sp.off + o;
                 o += cp[k].size;
@@ -10829,10 +10855,12 @@ static void draw_(CmdRec *r, bool indexed) {
             ib = vk_transient((uint64_t)count * 2 + 4, 4);
             uint16_t *w = ib.ptr;
             const uint8_t *s = src;
+            rt_gpu_copy_note("exec.c", "index_expand8", iaddr, count, 0, 0);
             for (uint32_t i = 0; i < count; i++) { w[i] = s[i] == 0xFF && st.prim_restart ? 0xFFFF : s[i]; if (s[i] > max_index && w[i] != 0xFFFF) max_index = s[i]; }
             itype_vk = VK_INDEX_TYPE_UINT16;
             icount = count;
         } else {
+            rt_gpu_copy_note("exec.c", "index_expand", iaddr, (uint64_t)count * (itype == 1 ? 2 : 4), 0, 0);
             uint32_t *e = expand_indices(mode, count, src, (int)itype, 0, &icount);
             for (uint32_t i = 0; i < icount; i++) if (e[i] > max_index) max_index = e[i];
             ib = vk_transient_copy(e, (uint64_t)icount * 4 + 4, 4);
@@ -10896,6 +10924,7 @@ static void draw_(CmdRec *r, bool indexed) {
                                      : ((uint64_t)first + count) * vi_strides[s];
             if (v.addr && v.size && reach > v.size && reach <= (1u << 20)) {
                 sp = vk_transient(reach, 16);
+                rt_gpu_copy_note("exec.c", "vertex_stream_copy", v.addr, v.size, 0, 0);
                 memcpy(sp.ptr, (const void *)(uintptr_t)v.addr, v.size);
                 memset((uint8_t *)sp.ptr + v.size, 0, reach - v.size);
                 VkDeviceSize zoff = sp.off;
@@ -11167,6 +11196,7 @@ static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst, uint64_t 
     uint64_t row, img;
     copy_region_dims(t, dst, row_stride, img_stride, &fi, rg, &level, &row, &img);
     if (!fi || !fi->bpb) return;
+    rt_gpu_copy_note("exec.c", "CopyBufferToTexture", src, img * (uint64_t)rg[5], t->addr, tegra_total_size(&t->layout));
     TexBackend *b = vk_tex(t, false);  // prior CPU contents uploaded first
     if (b->aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) return;
     if (b->astc_bw) {  // (blocks would need the CPU decode: not seen in the game yet)
@@ -11257,6 +11287,7 @@ static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst, uint64_t 
     uint32_t nz = (uint32_t)rg[5];
     uint64_t total = img * nz;
     uint64_t readback_size = depth16_pack ? total * 2 : total;
+    rt_gpu_copy_note("exec.c", "CopyTextureToBuffer", t->addr, tegra_total_size(&t->layout), dst, total);
     VkSpan out = vk_readback(readback_size);
     VkBufferImageCopy c = {.bufferOffset = out.off, .bufferRowLength = (uint32_t)(row / fi->bpb) * fi->bw,
                            .bufferImageHeight = (uint32_t)(img / row) * fi->bh,
@@ -11305,6 +11336,7 @@ static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t fl
     snap_reason = "tex2tex"; snapshots_invalidate(NULL);
     NvnTexture *st_ = (NvnTexture *)(uintptr_t)src->tex, *dt = (NvnTexture *)(uintptr_t)dst->tex;
     if (!st_ || !dt) return;
+    rt_gpu_copy_note("exec.c", "CopyTextureToTexture", st_->addr, tegra_total_size(&st_->layout), dt->addr, tegra_total_size(&dt->layout));
     vk_end_pass();
 #ifdef __ANDROID__
     vk_bc_shadows_resolve(NULL, NULL, NULL, 0);
@@ -12243,6 +12275,7 @@ static void exec_list(uint64_t handle, int depth) {
             if (ct_on()) LOG("[ct] ubo-update %llx + %llx size %llx%s\n", (unsigned long long)r->x[0], (unsigned long long)r->x[2],
                              (unsigned long long)sz, sz && memcmp((const void *)(uintptr_t)dst, x, sz) ? "" : " (same)");
             if (sz && memcmp((const void *)(uintptr_t)dst, x, sz)) {
+                rt_gpu_copy_note("exec.c", "UpdateUniformBuffer", 0, 0, dst, sz);
                 memcpy((void *)(uintptr_t)dst, x, sz);
                 guest_copy_invalidate(dst, dst + sz);
 #ifdef __ANDROID__
@@ -12356,6 +12389,7 @@ static void exec_list(uint64_t handle, int depth) {
                 }
             }
             renderer_flush();
+            rt_gpu_copy_note("exec.c", "CopyBufferToBuffer", r->x[0], r->x[2], r->x[1], r->x[2]);
             memmove((void *)(uintptr_t)r->x[1], (void *)(uintptr_t)r->x[0], r->x[2]);
             guest_copy_flush();
             break;

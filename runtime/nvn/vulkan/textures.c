@@ -1607,6 +1607,7 @@ static bool upload_texture_impl(NvnTexture *t, TexBackend *b, bool for_rt_load) 
 #else
     if (b->format != mf.vf && !b->astc_bw) return false;  // unsupported format: nothing sensible to copy
 #endif
+    rt_gpu_copy_note("textures.c", "upload_texture", t->addr, total, 0, 0);
     uint64_t bench_upload_start = bench_clock();
     VkCommandBuffer cb;
     if (in_main) {
@@ -2159,6 +2160,7 @@ static void bc_shadow_fill(NvnTexture *t, TexBackend *b, BcShadow *s, const BcSh
         return;
     }
     if (!t->addr) return;
+    rt_gpu_copy_note("textures.c", "bc_shadow_fill", t->addr, tegra_total_size(&t->layout), 0, 0);
     VkCommandBuffer cb = vk_upload_cmd();
     uint32_t layers = t->layout.layers ? t->layout.layers : 1, levels = t->layout.levels < nlv ? t->layout.levels : nlv;
     if (layers > b->layers) layers = b->layers;

@@ -99,6 +99,8 @@ Cpu *kernel_current_cpu(void);
 void kernel_tls_check_slot(Cpu *c, const char *where);
 void kernel_tls_check_head(Cpu *c, const char *where);
 void rt_tls_write_watch(Cpu *c);
+void rt_tls_free_pre(Cpu *c, const char *where, uint64_t block, uint64_t slot, uint32_t cls);
+void rt_gpu_copy_note(const char *where, const char *what, uint64_t src, uint64_t src_len, uint64_t dst, uint64_t dst_len);
 
 // ---- ipc.c
 typedef struct Service Service;

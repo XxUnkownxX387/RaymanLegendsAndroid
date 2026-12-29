@@ -63,6 +63,115 @@ class WriteMonitorTests(unittest.TestCase):
         self.assertLess(block.index("rt_watch_heap_changed();"), block.index("watch_arm();"))
 
 
+class TlsFreeAndGpuCopyDiagnosticsTests(unittest.TestCase):
+    """Instrumentation d'observation : insertions free-list classe 46 et copies GPU/writeback."""
+
+    def test_kernel_keeps_class46_free_ring_with_pre_write_snapshot(self) -> None:
+        kernel = read(KERNEL)
+        self.assertIn("#define TLS_FREE_RING 256", kernel)
+        self.assertIn("#define TLS_FREE_SNAP 128", kernel)
+        self.assertIn(
+            "void rt_tls_free_pre(Cpu *c, const char *where, uint64_t block, uint64_t slot, uint32_t cls)",
+            kernel,
+        )
+        pre = kernel[kernel.index("void rt_tls_free_pre("):kernel.index("void rt_gpu_copy_note(")]
+        self.assertIn("if (cls != 46 || !c) return;", pre)
+        self.assertIn("memcpy(r.before, (const void *)(uintptr_t)block, sizeof r.before);", pre)
+        self.assertIn("r.before_ok = 1;", pre)
+        self.assertIn("tls_free_ring[idx].block == block", pre)
+        self.assertIn("r.duplicate = 1;", pre)
+        self.assertIn("[tls-free] DOUBLE FREE class=46 block=", pre)
+        self.assertIn("r.stack", pre)
+        self.assertIn("r.frames", pre)
+
+    def test_kernel_gpu_copy_ring_watch_and_suspect_report(self) -> None:
+        kernel = read(KERNEL)
+        self.assertIn("#define GPU_COPY_RING 4096", kernel)
+        self.assertIn(
+            "void rt_gpu_copy_note(const char *where, const char *what, uint64_t src, uint64_t src_len,",
+            kernel,
+        )
+        note = kernel[kernel.index("void rt_gpu_copy_note("):kernel.index("static void tls_log_free_record(")]
+        self.assertIn("tls_guest_range(src, src_len) || tls_guest_range(dst, dst_len)", note)
+        self.assertIn("wlo = tls_watch_lo, whi = tls_watch_hi;", note)
+        self.assertIn("hit_s = wlo < whi && tls_range_overlap(src, src_len, wlo, whi - wlo);", note)
+        self.assertIn("hit_d = wlo < whi && tls_range_overlap(dst, dst_len, wlo, whi - wlo);", note)
+        self.assertIn("[gpu-copy] live seq=", note)
+        suspect = kernel[kernel.index("void rt_tls_write_watch(Cpu *c)"):kernel.index("static void tls_diag_reset(")]
+        self.assertIn("const bool zone_ok = x8 >= GUEST_LO + 64 && x8 <= GUEST_HI - 128;", suspect)
+        self.assertNotIn("x8 + 128 <= GUEST_HI", suspect)
+        self.assertIn("char line[640];", suspect)
+        self.assertIn("class=46 block_size=1792(0x700) record_size=112(0x70) records=16", suspect)
+        self.assertIn("matches_0x369201700=%d", suspect)
+        self.assertIn("tls_report_free_history(x8);", suspect)
+        self.assertIn("tls_report_gpu_history(watch_lo, watch_hi);", suspect)
+        self.assertIn("watch_lo = x8, watch_hi = x8 <= ~0ull - 224 ? x8 + 224 : ~0ull;", suspect)
+        self.assertIn("[suspect] free-history x8=", kernel)
+        self.assertIn("[gpu-copy] suspect-history watch=", kernel)
+
+    def test_native_fixes_trace_all_four_insertion_sites_without_replacing_load(self) -> None:
+        native = read(REPO_ROOT / "runtime" / "native.c")
+        for where, slot in (("0xa0adf4", 21), ("0xa0b018", 20), ("0xa0b0a8", 20), ("0xa0b1a0", 21)):
+            self.assertIn(
+                f'rt_tls_free_pre(c, "{where}", c->x[19], c->x[{slot}], (uint32_t)c->x[8]);',
+                native,
+            )
+        for addr, word, fn in (
+            ("0x7000a0adf4", "0xf94002a8", "trace_tls_free_adf4_100"),
+            ("0x7000a0b018", "0xf9400288", "trace_tls_free_b018_100"),
+            ("0x7000a0b0a8", "0xf9400288", "trace_tls_free_b0a8_100"),
+            ("0x7000a0b1a0", "0xf94002a8", "trace_tls_free_b1a0_100"),
+        ):
+            self.assertIn(f"{{100, {addr}, 0, {word}, {fn},", native)
+            body = native[native.index(f"static int {fn}(Cpu *c)"):]
+            self.assertIn("return 0;", body[:body.index("}")])
+
+    def test_cmdbuf_and_vulkan_copy_paths_note_guest_transfers(self) -> None:
+        cmdbuf = read(REPO_ROOT / "runtime" / "nvn" / "cmdbuf.c")
+        self.assertIn(
+            'rt_gpu_copy_note("cmdbuf.c", "CopyBufferToBuffer", s.x[1], s.x[3], s.x[2], s.x[3]);',
+            cmdbuf,
+        )
+        self.assertIn(
+            'rt_gpu_copy_note("cmdbuf.c", "UpdateUniformBuffer", A(5), A(4), A(1) + A(3), A(4));',
+            cmdbuf,
+        )
+        exec_c = read(REPO_ROOT / "runtime" / "nvn" / "vulkan" / "exec.c")
+        for what in (
+            "vk_transient_copy",
+            "cbwin_patch_rows",
+            "gfast_prepare",
+            "gfast_finish",
+            "gcopy_retire",
+            "gres_sync",
+            "gres_get",
+            "ga_load_copy",
+            "cs_snap_prepare",
+            "cs_snap_finish",
+            "gsnap_prepare",
+            "gcopy_prepare",
+            "vc_flush_gpu",
+            "vc_flush_copy",
+            "index_expand8",
+            "index_expand",
+            "vertex_stream_copy",
+            "CopyBufferToTexture",
+            "CopyTextureToBuffer",
+            "CopyTextureToTexture",
+            "wb_apply_row",
+            "wb_apply_swizzle",
+            "UpdateUniformBuffer",
+            "CopyBufferToBuffer",
+        ):
+            self.assertIn(f'"exec.c", "{what}"', exec_c)
+        textures = read(REPO_ROOT / "runtime" / "nvn" / "vulkan" / "textures.c")
+        self.assertIn('rt_gpu_copy_note("textures.c", "upload_texture", t->addr, total, 0, 0);', textures)
+        self.assertIn(
+            'rt_gpu_copy_note("textures.c", "bc_shadow_fill", t->addr, tegra_total_size(&t->layout), 0, 0);',
+            textures,
+        )
+
+
 class AudioCaptureTests(unittest.TestCase):
     def test_postmix_capture_is_attached_on_both_outputs(self) -> None:
         audio = read(AUDIO)
