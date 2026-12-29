@@ -32,7 +32,8 @@ class PatchTests(unittest.TestCase):
     def test_build_id_gate(self) -> None:
         self.assertEqual(
             set(patches.patches_for(self.BUILD)),
-            {0x7000a0a150, 0x7000a0a158, 0x7000a0adf4, 0x7000a0b018, 0x7000a0b0a8, 0x7000a0b1a0},
+            {0x7000a0a150, 0x7000a0a158, 0x7000a0adf4, 0x7000a0b018, 0x7000a0b0a8,
+             0x7000a0b1a0, 0x7000823f88},
         )
         self.assertEqual(patches.patches_for("00000000000000000000000000000000"), {})
         self.assertEqual(patches.patches_for(""), {})
@@ -67,10 +68,20 @@ class PatchTests(unittest.TestCase):
             self.assertIn(f"uint64_t ea = c->x[{slot}]; uint64_t v = LD64(ea); c->x[8] = (uint64_t)(v);", src)
             self.assertLess(src.index("rt_tls_free_pre"), src.index("LD64(ea)"))
 
+    def test_post_9f1c24_patch_logs_then_keeps_original_load(self) -> None:
+        gen = FakeGen(self.BUILD, {0x823f88: 0xf9404674})
+        src = patches.patches_for(self.BUILD)[0x7000823f88](gen, 0x7000823f88)
+        self.assertIn("rt_tls_9f1c24_post(c);", src)
+        self.assertIn("uint64_t ea = c->x[19] + 0x88ull;", src)
+        self.assertIn("uint64_t v = LD64(ea); c->x[20] = (uint64_t)(v);", src)
+        self.assertLess(src.index("rt_tls_9f1c24_post"), src.index("LD64(ea)"))
+
     def test_tls_patch_rejects_wrong_instruction(self) -> None:
-        gen = FakeGen(self.BUILD, {0xa0a150: 0, 0xa0a158: 0, 0xa0adf4: 0, 0xa0b018: 0, 0xa0b0a8: 0, 0xa0b1a0: 0})
+        addresses = (0x7000a0a150, 0x7000a0a158, 0x7000a0adf4, 0x7000a0b018,
+                     0x7000a0b0a8, 0x7000a0b1a0, 0x7000823f88)
+        gen = FakeGen(self.BUILD, {a - 0x7000000000: 0 for a in addresses})
         table = patches.patches_for(self.BUILD)
-        for addr in (0x7000a0a150, 0x7000a0a158, 0x7000a0adf4, 0x7000a0b018, 0x7000a0b0a8, 0x7000a0b1a0):
+        for addr in addresses:
             with self.assertRaises(AssertionError):
                 table[addr](gen, addr)
 

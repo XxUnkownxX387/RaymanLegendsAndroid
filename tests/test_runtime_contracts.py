@@ -126,6 +126,17 @@ class TlsFreeAndGpuCopyDiagnosticsTests(unittest.TestCase):
             body = native[native.index(f"static int {fn}(Cpu *c)"):]
             self.assertIn("return 0;", body[:body.index("}")])
 
+    def test_post_9f1c24_logs_guest_fields_free_ring_and_w0(self) -> None:
+        kernel = read(KERNEL)
+        self.assertIn("void rt_tls_9f1c24_post(Cpu *c)", kernel)
+        post = kernel[kernel.index("void rt_tls_9f1c24_post("):kernel.index("static void tls_report_gpu_history(")]
+        for field in ("c->x[19]", "0x88", "0x58", "freed[0]", "freed[1]", "(unsigned)c->x[0]",
+                      "[tls-post] 9f1c24 w0=", "[x19+0x88]=", "[x19+0x58]="):
+            self.assertIn(field, post)
+        patches_py = read(REPO_ROOT / "tools" / "patches.py")
+        self.assertIn("0x7000823f88: _tls_post_9f1c24", patches_py)
+        self.assertIn('rt_tls_9f1c24_post(c);', patches_py)
+
     def test_cmdbuf_and_vulkan_copy_paths_note_guest_transfers(self) -> None:
         cmdbuf = read(REPO_ROOT / "runtime" / "nvn" / "cmdbuf.c")
         self.assertIn(

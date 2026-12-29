@@ -1091,6 +1091,45 @@ static void tls_report_free_history(uint64_t x8) {
     pthread_mutex_unlock(&tls_free_lock);
 }
 
+// Post-call diagnostic for f_7000823e80 at 0x823f88, right after the call to f_70009f1c24.
+// Logs x19, [x19+0x88], [x19+0x58], the last freed class-46 pointer(s) from the ring and the
+// w0 returned by 9f1c24. Observation only: no guest memory or register is changed.
+void rt_tls_9f1c24_post(Cpu *c) {
+    if (!c) return;
+    const uint64_t x19 = c->x[19];
+    uint64_t v88 = 0, v58 = 0;
+    int ok88 = 0, ok58 = 0;
+    if (x19 >= GUEST_LO && x19 <= GUEST_HI - 0x90 && !(x19 & 7)) {
+        v58 = *(const volatile uint64_t *)(uintptr_t)(x19 + 0x58);
+        v88 = *(const volatile uint64_t *)(uintptr_t)(x19 + 0x88);
+        ok58 = ok88 = 1;
+    }
+    uint64_t freed[4] = {0}, freed_seq[4] = {0};
+    int nfreed = 0;
+    pthread_mutex_lock(&tls_free_lock);
+    for (int i = 0; i < 4 && i < tls_free_count; i++) {
+        int idx = (tls_free_next - 1 - i + TLS_FREE_RING) % TLS_FREE_RING;
+        freed[i] = tls_free_ring[idx].block;
+        freed_seq[i] = tls_free_ring[idx].seq;
+        nfreed++;
+    }
+    pthread_mutex_unlock(&tls_free_lock);
+    if (v88 == 0 || nfreed == 0 || freed[0] != v88) return;
+    static unsigned logged;
+    unsigned n = __atomic_add_fetch(&logged, 1, __ATOMIC_RELAXED);
+    if (n > 128 && (n & 63)) return;
+    char line[512];
+    snprintf(line, sizeof line,
+             "[tls-post] 9f1c24 w0=%08x x19=%016llx [x19+0x88]=%016llx [x19+0x58]=%016llx "
+             "freed=%016llx seq=%llu freed_prev=%016llx prev_seq=%llu ok88=%d ok58=%d match=%d n=%u",
+             (unsigned)c->x[0], (unsigned long long)x19, (unsigned long long)v88,
+             (unsigned long long)v58, (unsigned long long)freed[0], (unsigned long long)freed_seq[0],
+             nfreed > 1 ? (unsigned long long)freed[1] : 0ull,
+             nfreed > 1 ? (unsigned long long)freed_seq[1] : 0ull,
+             ok88, ok58, freed[0] == v88 ? 1 : 0, n);
+    tls_log_line(line);
+}
+
 static void tls_report_gpu_history(uint64_t lo, uint64_t hi) {
     int matches = 0;
     pthread_mutex_lock(&gpu_copy_lock);

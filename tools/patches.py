@@ -60,6 +60,15 @@ def _tls_free_b1a0(gen, a):
     return _tls_free_pre(gen, a, "0xa0b1a0", 0xf94002a8, 21)
 
 
+def _tls_post_9f1c24(gen, a):
+    w = _word(gen, a)
+    assert w == 0xf9404674, hex(w)  # ldr x20, [x19, #136]
+    return ('{ extern void rt_tls_9f1c24_post(Cpu *); '
+            'rt_tls_9f1c24_post(c); '
+            'uint64_t ea = c->x[19] + 0x88ull; uint64_t v = LD64(ea); c->x[20] = (uint64_t)(v); }'
+            f'  /* {a:#x}: ldr x20, [x19, #136] après bl 9f1c24 + journal (tools/patches.py) */')
+
+
 PATCHES_RAYMAN_1_0_0 = {
     0x7000a0a150: _tls_check_slot,
     0x7000a0a158: _tls_check_head,
@@ -67,6 +76,7 @@ PATCHES_RAYMAN_1_0_0 = {
     0x7000a0b018: _tls_free_b018,
     0x7000a0b0a8: _tls_free_b0a8,
     0x7000a0b1a0: _tls_free_b1a0,
+    0x7000823f88: _tls_post_9f1c24,
 }
 
 

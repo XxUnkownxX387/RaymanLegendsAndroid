@@ -33,3 +33,58 @@
   `r->stream` et sur `a->stream`), donc toute frame envoyée sur les deux flux apparaîtrait deux fois dans le
   WAV. Confirmation impossible sans appareil ADB (aucun `adb devices`) : le WAV postmix récent (20 s) n’a
   pas pu être récupéré ; la correction du son est donc encore en attente.
+
+## 2026-12-29 — vérification du brouillon agentA (#437 / #438, classe 46)
+
+Source brute : export `rayman_logcat.txt` (lignes 28314 à 28323), pas le rapport.
+
+### Prouvé par les lignes brutes
+
+- **#437** (`entry #437` ligne 28314, `frames` 28315, `stack` 28316) :
+  - `where=0xa0b018`, `block=0000000369201700`, `slot=0000000340127878`,
+    `old_head=0000000369234a00`, `class=46`, `thread=80/101`, `tpidr=0000000340127418`,
+    `double_free=1`, `dup_seq=436`, `lr=0000000100a0aff4` (site du traceur free-list),
+    `sp=000000033ffffa10`, `fp=000000033ffffa20`.
+  - Pile invitée : premier retour `00000001009f1e34` (après `bl 0xa09ea4` à `0x9f1e30`),
+    puis `0000000100823f88` (après `bl 0x9f1c24` à `0x823f84`), puis `0000000100942548`.
+  - Chaîne : `f_7000823e80` appelle `f_70009f1c24` en `0x823f84` ; dans
+    `f_70009f1c24`, le nettoyage fait `mov x0, x19` en `0x9f1e2c` puis `bl 0xa09ea4`
+    en `0x9f1e30` (insertion free-list `0xa0b018`, retour `0x9f1e34`).
+  - Pointeur : `x19` de `f_70009f1c24` est son argument `x0` (`mov x19, x0` en
+    `0x9f1c48`), écrit par l'appelant dans **`[x19_appelant + 0x88]`** (`str x20, [x19, #136]`
+    en `0x823f80`), après allocation de `0x6f0` en `0x823f5c`/`0x823f64`. Le bloc libéré
+    vient donc du champ **+0x88** de l'objet appelant.
+
+- **#438** (`entry #438` ligne 28319, `frames` 28320, `stack` 28321) :
+  - `where=0xa0b018`, `block=0000000369201700` (même bloc que #437),
+    `slot=0000000340127878`, `old_head=0000000369201700` (le bloc vient d'être mis en tête
+    par #437), `class=46`, `thread=80/101`, `tpidr=0000000340127418`, `double_free=1`,
+    `dup_seq=437`, `lr=0000000100a0aff4`, `sp=000000033ffffa60`, `fp=000000033ffffa70`.
+  - Pile invitée : premier retour **`0000000100824054`** (après `bl 0xa09ea4` à `0x824050`),
+    puis `0000000100942548`. **Pas `0xa002cc`** : le retour `0x824054` appartient à
+    `f_7000823e80`, pas au wrapper `f_7000a002cc` (appelé seulement plus loin en `0x824074`,
+    retour `0x824078`).
+  - Chaîne : `f_7000823e80` recharge `x20 = [x19, #136]` en `0x823f88` (ou `0x823fa0`,
+    `0x823fb8`, `0x823fd4`), passe par le nettoyage `0x823fdc`, puis `mov x0, x20` en
+    `0x82404c` et `bl 0xa09ea4` en `0x824050` (retour `0x824054`).
+  - Pointeur : **`[x19_appelant + 0x88]`**, le même champ que #437, et non `c+0x58`.
+    Le rapport qui donne `LR=a002cc` pour #438 et fait venir son pointeur de `c+0x58`
+    est donc contredit par les lignes brutes et le désassemblage.
+
+### Non prouvé par les logs actuels / ajout d’un seul log
+
+- Les lignes brutes ne contiennent pas les valeurs dynamiques de `x19`,
+  `[x19+0x88]`, `[x19+0x58]` ni `w0` au retour de `0x9f1c24` ; l’origine exacte des
+  pointeurs ci-dessus vient du désassemblage et des retours de pile, pas d’une lecture
+  mémoire journalisée à ce point.
+- Un seul log d’observation est ajouté via `tools/patches.py` (patch `0x7000823f88`,
+  qui préserve le `ldr x20, [x19, #136]` d’origine) : `rt_tls_9f1c24_post` dans
+  `runtime/kernel.c` émet `[tls-post] 9f1c24` avec `w0`, `x19`, `[x19+0x88]`,
+  `[x19+0x58]`, le dernier pointeur libre classe 46 (`freed`, `seq`) et le précédent.
+  Aucune modification du comportement du jeu.
+- **En attente** : exécuter l’APK sur appareil et relire `[tls-post]` pour confirmer
+  `[x19+0x88] == 0x369201700`, la valeur de `[x19+0x58]` et le `w0` qui mène à
+  `0x823fdc`. Le mécanisme racine (double free du même objet entre le nettoyage de
+  `f_70009f1c24` et celui de `f_7000823e80`) est constaté, mais aucune correction du jeu
+  n’est faite ici.
+- Tests locaux : `python3 -m unittest discover -s tests -v` passe (108 tests, 1 skip).
