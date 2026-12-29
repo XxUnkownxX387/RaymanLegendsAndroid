@@ -104,6 +104,26 @@ class AndroidGameLibStorageTests(unittest.TestCase):
         self.assertIn("copy_temp(src, stmp) && copy_temp(sid, dtmp)", pair)
         self.assertIn("rename(stmp, dst) == 0 && rename(dtmp, did) == 0", pair)
 
+    def test_old_game_dir_copy_does_not_replace_fresh_internal_library(self) -> None:
+        """Ancienne copie dans game_dir (ancien .id ou ancien id embarqué), bibliothèque interne neuve.
+
+        sync_from_game_dir() ne doit copier la source que si son .id ET son id embarqué sont
+        ceux attendus ; sinon elle l'ignore (sans toucher la copie interne) et journalise son chemin.
+        Le chemin que game_dir désigne est journalisé.
+        """
+        src = read(REPO_ROOT / "runtime" / "gamelib.c")
+        sync = src[src.index("static void sync_from_game_dir("):src.index("static int candidates(")]
+        self.assertIn('LOG("[gamelib] game_dir library: %s\\n", src);', sync)
+        self.assertIn('LOG("[gamelib] ignoring %s:', sync)
+        self.assertIn("bool id_file_ok = id_matches(src, game_dir);", sync)
+        self.assertIn("bool embedded_ok = gamelib_file_has_id(src, GAMELIB_ID, found, sizeof found);", sync)
+        self.assertIn("if (!id_file_ok || !embedded_ok)", sync)
+        # Le refus (retour) intervient AVANT la comparaison/copie vers la bibliothèque interne.
+        guard = sync.index("if (!id_file_ok || !embedded_ok)")
+        self.assertLess(guard, sync.index("same_contents(src, lib) && same_contents(sid, did)"))
+        self.assertLess(guard, sync.index("copy_pair(src, lib)"))
+        self.assertIn("return;", sync[guard:sync.index("if (same_contents(src, lib)")])
+
 
 class ExportTwatchTests(unittest.TestCase):
     def test_export_keeps_twatch_lines(self) -> None:

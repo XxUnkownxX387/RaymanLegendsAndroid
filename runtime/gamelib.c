@@ -205,7 +205,8 @@ static bool copy_pair(const char *src, const char *dst) {
 
 // A library in game_dir (put there over adb: android/push_game.sh), or LARECOMP_GAME_LIB_SRC / LARECOMP_GAME_LIB
 // (development), is copied into internal storage with its id whenever either file is missing or differs. Shared
-// storage is never dlopen()ed. Once per process: a copy that fails isn't tried again every frame.
+// storage is never dlopen()ed. A source whose .id or embedded id isn't this build's is ignored (it must not replace
+// a fresh internal library built by the app). Once per process: a copy that fails isn't tried again every frame.
 static void sync_from_game_dir(const char *game_dir, const char *lib) {
     char src[1100];
     const char *e = getenv("LARECOMP_GAME_LIB_SRC");
@@ -213,6 +214,7 @@ static void sync_from_game_dir(const char *game_dir, const char *lib) {
     if (e && *e) snprintf(src, sizeof src, "%s", e);
     else if (game_dir && *game_dir) snprintf(src, sizeof src, "%s/%s", game_dir, GAMELIB_NAME);
     else return;
+    LOG("[gamelib] game_dir library: %s\n", src);
     char sid[1200], did[1200];
     snprintf(sid, sizeof sid, "%s.id", src);
     snprintf(did, sizeof did, "%s.id", lib);
@@ -221,6 +223,17 @@ static void sync_from_game_dir(const char *game_dir, const char *lib) {
     static char tried[1100];
     if (!strcmp(tried, lib)) return;
     snprintf(tried, sizeof tried, "%s", lib);
+    char want[128], actual[128] = "?", found[128] = "";
+    gamelib_expected_id(game_dir, want, sizeof want);
+    bool id_file_ok = id_matches(src, game_dir);
+    bool embedded_ok = gamelib_file_has_id(src, GAMELIB_ID, found, sizeof found);
+    if (!id_file_ok || !embedded_ok) {
+        if (!lib_id_of(src, actual, sizeof actual)) snprintf(actual, sizeof actual, "?");
+        const char *embedded = embedded_ok ? GAMELIB_ID : found[0] ? found : "?";
+        LOG("[gamelib] ignoring %s: its .id is %s (wanted %s), embedded id is %s (wanted %s)\n", src, actual, want,
+            embedded, GAMELIB_ID);
+        return;
+    }
     if (same_contents(src, lib) && same_contents(sid, did)) return;
     char dir[1100];
     snprintf(dir, sizeof dir, "%s", lib);
