@@ -1395,7 +1395,21 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     case 8: {  // OpenFile(mode)
         uint32_t mode = IN(uint32_t, 0);
         int fd = open(p, (mode & 2) ? O_RDWR : O_RDONLY);
-        if (fd < 0) { resp->result = errno_result(); break; }
+        if (fd < 0) {
+            int err = errno;
+            uint32_t res = errno_result();
+            resp->result = res;
+            char line[4096];
+            snprintf(line, sizeof line,
+                     "[fs-open] host requested=\"%.700s\" mode=%u android=\"%.1500s\" result=%#x errno=%d",
+                     in_path(req, 0), mode, p, res, err);
+#ifdef __ANDROID__
+            plat_log_sync(line);
+#else
+            LOG("%s\n", line);
+#endif
+            break;
+        }
         HostFile *f = calloc(1, sizeof *f);
         f->fd = fd;
         f->save = fs->save;

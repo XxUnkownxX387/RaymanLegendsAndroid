@@ -88,3 +88,40 @@ Source brute : export `rayman_logcat.txt` (lignes 28314 à 28323), pas le rappor
   `f_70009f1c24` et celui de `f_7000823e80`) est constaté, mais aucune correction du jeu
   n’est faite ici.
 - Tests locaux : `python3 -m unittest discover -s tests -v` passe (108 tests, 1 skip).
+
+## 2026-12-29 — implémentation réelle de `nn::fs::OpenFile` et journal des échecs
+
+- **Ce n'est pas `movie.c` dans ce build** : `runtime/hle/movie.c` reste hors de `RT_HLE_C`
+  (`runtime/CMakeLists.txt`). `main` importe `_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci`
+  en symbole non défini (`sym 227`, `shndx 0`) ; `sdk` l'exporte (`sym 520`, `shndx 1`,
+  `value 0x4a5d8`, `size 412`). `runtime/loader.c` le résout donc vers l'implémentation SDK.
+- **Chaîne SDK réelle** : `sdk+0x4a5d8` appelle `detail::FileSystemAccessor::OpenFile`
+  (`0x4875c`), qui appelle la méthode virtuelle `+0x60` du système monté. Pour `rom:/`,
+  c'est le `RomFsFileSystem` local du SDK (`DoOpenFile` à `0x47600`) : il n'utilise que le
+  `HierarchicalRomFileTable` et les lectures `IStorage` déjà servies par
+  `runtime/services/fs.c` (`OpenDataStorageByCurrentProcess` cmd 200). Un `rom:/` absent
+  échoue donc dans le SDK, **sans passer par `IFileSystem cmd 8`** de `fs.c` — ce qui
+  explique l'absence de ligne `[fs] IFileSystem` dans l'ancien export. Les mounts hôtes
+  (`save:`, `sdmc:`, ...) passent, eux, par `FileSystemServiceObjectAdapter::DoOpenFile`
+  (`0x574d0`) puis `fsp-srv` `IFileSystem cmd 8`.
+- **Chaîne du chemin dans `9f20b8`** : `f_7000823e80` prépare la chaîne à `sp+0` et la
+  passe en `x3` à `f_70009f1c24` ; celui-ci la garde en `x21` puis l'appelle avec
+  `x1=x21` ; `f_70009f20b8` la copie en `x23` (`mov x23, x1`) et appelle `OpenFile` à
+  `0x9f2120` avec `x1=x23` et `x2=1`. Le wrapper lit donc exactement le chemin et le mode
+  demandés par le jeu ; il lit aussi le Result SDK brut **avant** que `9f2128` ne le
+  remplace par `0x1008`.
+- **Journalisation** : `runtime/hle/fs_open.c` (ajouté à `RT_HLE_C`) est un wrapper
+  d'observation uniquement : il appelle `guest_call(c, guest_sym(...))` puis, si le Result
+  SDK est non nul, émet `[fs-open] sdk requested="..." mode=... android="..." result=...`.
+  Pour `rom:/`, `android=` est le chemin Android réel sous `g_romfs_link` (ou l'image
+  `g_romfs_dir.bin`). `loader.c` ajoute aussi `OpenFile` à `override_defined` pour couvrir
+  les appels du SDK lui-même. `runtime/services/fs.c` (`case 8 OpenFile(mode)`) journalise
+  de même un échec hôte (`[fs-open] host requested=... mode=... android=... result=...
+  errno=...`). Aucun changement à l'allocateur ni aux `free`.
+- **Export** : `MainActivity.kt` conserve toutes les lignes `[fs-open]` dans une section
+  dédiée `===== FS OPEN =====`, en plus du crash et de `===== TWATCH =====`, pour qu'elles
+  ne soient pas perdues si le journal dépasse 500 lignes avant le crash.
+- **Tests locaux** : `python3 -m unittest discover -s tests -v` passe (112 tests, 1 skip) ;
+  `clang -fsyntax-only` OK sur `runtime/hle/fs_open.c` et `runtime/services/fs.c`. Le run
+  appareil reste à faire (pas d'ADB ici) : le prochain export doit contenir la ligne
+  `[fs-open]` avec le chemin exact et le Result SDK brut.

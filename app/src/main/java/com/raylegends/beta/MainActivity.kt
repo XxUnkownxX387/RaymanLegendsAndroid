@@ -327,6 +327,7 @@ class MainActivity : Activity() {
         val before = mutableListOf<String>()
         val crashLines = mutableListOf<String>()
         val twatchLines = mutableListOf<String>()
+        val fsOpenLines = mutableListOf<String>()
         var crashFound = false
         for (line in reader.lineSequence()) {
             if (!crashFound) {
@@ -340,12 +341,15 @@ class MainActivity : Activity() {
                 crashLines.add(line)
             }
             if (line.trim().startsWith("[twatch]")) twatchLines.add(line)
+            if (line.trim().startsWith("[fs-open]")) fsOpenLines.add(line)
         }
         val writer = FileWriter(dst)
         for (l in crashLines) writer.write(l + "\n")
         for (l in before) writer.write(l + "\n")
         writer.write("\n===== TWATCH =====\n")
         for (l in twatchLines) writer.write(l + "\n")
+        writer.write("\n===== FS OPEN =====\n")
+        for (l in fsOpenLines) writer.write(l + "\n")
         writer.write("\n===== JAVA EXCEPTIONS =====\n")
         for (e in javaExceptions) writer.write(e + "\n")
         writer.close()

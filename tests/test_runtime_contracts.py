@@ -252,6 +252,55 @@ class ExportTwatchTests(unittest.TestCase):
         self.assertIn("if (line.trim().startsWith(\"[twatch]\")) twatchLines.add(line)", main)
         self.assertIn("writer.write(\"\\n===== TWATCH =====\\n\")", main)
 
+    def test_export_keeps_fs_open_failure_lines(self) -> None:
+        main = read(REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "raylegends" / "beta" / "MainActivity.kt")
+        self.assertIn("val fsOpenLines = mutableListOf<String>()", main)
+        self.assertIn('if (line.trim().startsWith("[fs-open]")) fsOpenLines.add(line)', main)
+        self.assertIn('writer.write("\\n===== FS OPEN =====\\n")', main)
+        self.assertIn("for (l in fsOpenLines) writer.write(l + \"\\n\")", main)
+
+
+class FsOpenFileDiagnosticsTests(unittest.TestCase):
+    def test_openfile_wrapper_is_compiled_and_forwards_to_sdk(self) -> None:
+        cmake = read(REPO_ROOT / "runtime" / "CMakeLists.txt")
+        hle = cmake[cmake.index("set(RT_HLE_C"):]
+        hle = hle[:hle.index(")")]
+        self.assertIn("${R}/runtime/hle/fs_open.c", hle)
+        self.assertNotIn("runtime/hle/movie.c", hle)
+        src = read(REPO_ROOT / "runtime" / "hle" / "fs_open.c")
+        self.assertIn(
+            'HLE_FUNC("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", fs_open_file_log)',
+            src,
+        )
+        self.assertIn('guest_call(c, guest_sym("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci"));', src)
+        # Logue seulement apres l'implementation SDK, sans remplacer son Result.
+        self.assertLess(src.index("guest_call(c, guest_sym("), src.index('"[fs-open] sdk requested='))
+        self.assertIn("if (result == 0) return;", src)
+        for field in ('requested=\\"%s\\"', "mode=%u", 'android=\\"%s\\"', "result=%#x", "g_romfs_link"):
+            self.assertIn(field, src)
+
+    def test_loader_routes_defined_and_imported_openfile_through_wrapper(self) -> None:
+        loader = read(REPO_ROOT / "runtime" / "loader.c")
+        self.assertIn(
+            '"_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci",       // runtime/hle/fs_open.c',
+            loader,
+        )
+
+    def test_host_filesystem_openfile_failure_logs_all_fields(self) -> None:
+        src = read(REPO_ROOT / "runtime" / "services" / "fs.c")
+        block = src[src.index("case 8: {  // OpenFile(mode)"):src.index("case 9: {  // OpenDirectory(mode)")]
+        for field in (
+            "in_path(req, 0)",
+            "mode",
+            "p",
+            "errno",
+            "result=%#x",
+            "[fs-open] host requested=",
+            "resp->result = res;",
+        ):
+            self.assertIn(field, block)
+        self.assertLess(block.index("if (fd < 0)"), block.index("[fs-open] host requested="))
+
 
 if __name__ == "__main__":
     unittest.main()

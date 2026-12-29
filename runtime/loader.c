@@ -182,6 +182,7 @@ const char *loader_symbol_at(uint64_t addr, uint64_t *offset) {
 // implementation anyway; it calls the module's own one (loader_find_symbol) when it has adjusted the arguments.
 static const char *const override_defined[] = {
     "_ZN2nn2os6detail21AddressSpaceAllocatorC1Emmm",  // runtime/hle/address_space.c
+    "_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci",       // runtime/hle/fs_open.c (log + pass through to the SDK)
 };
 
 static uint64_t resolve(Module *m, uint32_t symidx) {
