@@ -63,6 +63,10 @@ bool gamelib_present(const char *game_dir);
 void gamelib_expected_id(const char *game_dir, char *out, size_t cap);
 // The base id (GAMELIB_ID, no code-mod suffix).
 const char *gamelib_base_id(void);
+// Reads a game library file without loading it and checks the id embedded in its tables
+// (GAMELIB_ID, NUL-terminated in the file). When it doesn't match, found gets the embedded
+// id found, if any, for the error message.
+bool gamelib_file_has_id(const char *path, const char *id, char *found, size_t found_size);
 
 #ifdef __cplusplus
 }

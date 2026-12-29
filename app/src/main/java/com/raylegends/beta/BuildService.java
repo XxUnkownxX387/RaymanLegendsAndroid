@@ -134,8 +134,44 @@ public class BuildService extends Service {
         String actual = readId(id);
         if (actual == null) return false;
         // The expected id is the base id; a library for a game with code mods carries the
-        // code mods' fingerprint appended (base + "+<hash>").
-        return expected.equals(actual) || actual.startsWith(expected + "+");
+        // code mods' fingerprint appended (base + "+<hash>"). The .id file is only a claim:
+        // the library itself must carry the same base id embedded in its tables.
+        boolean idMatches = expected.equals(actual) || actual.startsWith(expected + "+");
+        return idMatches && libraryHasEmbeddedId(lib, expected);
+    }
+
+    /**
+     * Vérifie, sans charger la bibliothèque, que la .so produite contient bien l'id de base
+     * encodé dans ses tables (chaîne ASCII terminée par un octet NUL), et pas seulement le
+     * fichier .id qui l'accompagne.
+     */
+    private static boolean libraryHasEmbeddedId(File lib, String expected) {
+        if (lib == null || expected == null || expected.isEmpty()) return false;
+        byte[] needle = expected.getBytes(StandardCharsets.US_ASCII);
+        byte[] buf = new byte[1 << 16];
+        try (InputStream in = new FileInputStream(lib)) {
+            int keep = 0;
+            int n;
+            while ((n = in.read(buf, keep, buf.length - keep)) > 0) {
+                int total = keep + n;
+                for (int i = 0; i + needle.length < total; i++) {
+                    if (buf[i] != needle[0]) continue;
+                    boolean same = true;
+                    for (int j = 1; j < needle.length; j++) {
+                        if (buf[i + j] != needle[j]) {
+                            same = false;
+                            break;
+                        }
+                    }
+                    if (same && buf[i + needle.length] == 0) return true;
+                }
+                keep = Math.min(needle.length, total);
+                System.arraycopy(buf, total - keep, buf, 0, keep);
+            }
+        } catch (IOException | SecurityException e) {
+            return false;
+        }
+        return false;
     }
 
     private static String readId(File id) {
@@ -600,6 +636,9 @@ public class BuildService extends Service {
         }
         if (why.startsWith("the game code didn't link")) {
             return "L'édition de liens du code du jeu a échoué. Détail : " + why;
+        }
+        if (why.startsWith("the game code built has the wrong id")) {
+            return "Le code du jeu compilé a un identifiant incorrect. Détail : " + why;
         }
         if (why.startsWith("the game code couldn't be saved")) {
             return "Le code du jeu compilé n'a pas pu être enregistré dans le stockage privé.";

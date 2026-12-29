@@ -560,18 +560,23 @@ static bool same_text(const char *path, const char *text) {
     return !strcmp(buf, text);
 }
 
-static bool unit_done(const Unit *u) {
+static bool unit_done(const Unit *u, const char *stamp) {
     char ok[1200];
     snprintf(ok, sizeof ok, "%s.ok", u->obj);
     struct stat st;
-    return stat(u->obj, &st) == 0 && st.st_size > 0 && stat(ok, &st) == 0;
+    // The marker carries the whole build stamp (id + flags + game code): an old object left in work (a cleanup
+    // that failed, a run started with the previous id) is never taken for this build's.
+    return stat(u->obj, &st) == 0 && st.st_size > 0 && stat(ok, &st) == 0 && same_text(ok, stamp);
 }
 
-static void mark_done(const Unit *u) {
+static void mark_done(const Unit *u, const char *stamp) {
     char ok[1200];
     snprintf(ok, sizeof ok, "%s.ok", u->obj);
     FILE *f = fopen(ok, "wb");
-    if (f) fclose(f);
+    if (f) {
+        fputs(stamp, f);
+        fclose(f);
+    }
 }
 
 #ifdef __ANDROID__
@@ -818,7 +823,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         // started the biggest files together while the generator still ran: 0.1.8-beta's setups crashed halfway
         // through on phones where 0.1.7's went through, issue #17)
         while (nrun < jobs && next < units.n) {
-            if (resume && unit_done(&units.u[next])) {  // (compiled before the app closed)
+            if (resume && unit_done(&units.u[next], stamp)) {  // (compiled before the app closed)
                 done_bytes += units.u[next].bytes;
                 if (next > 0) remove(units.u[next].src);
                 next++, resumed++;
@@ -864,7 +869,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
                 failed_why(why, why_size, "the game code didn't compile", r);
                 ok = false;
             } else {
-                mark_done(u);
+                mark_done(u, stamp);
             }
             done_bytes += u->bytes;
             if (run[k].unit > 0) remove(u->src);  // (generated C, done with: not kept. Unit 0 is the shipped entry file)
@@ -945,6 +950,22 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
             log_tail(log, last, sizeof last);
             LOG("[gamebuild] linking failed: %s\n", last);
             failed_why(why, why_size, "the game code didn't link", r);
+            ok = false;
+        }
+    }
+    // Check the linked library's embedded id before naming it .id or telling the app the build succeeded: the .id
+    // is only a claim, and a stale entry object linked into the .so used to let a build "succeed" with the old id.
+    if (ok) {
+        char found[128] = "";
+        const char *base = gamelib_base_id();
+        bool id_ok = gamelib_file_has_id(tmp, base, found, sizeof found);
+        LOG("[gamebuild] linked library embedded id: %s (expected %s)\n", id_ok ? base : found[0] ? found : "?",
+            base ? base : "?");
+        if (!id_ok) {
+            snprintf(why, why_size, "the game code built has the wrong id (expected %s, found %s)", base ? base : "?",
+                     found[0] ? found : "?");
+            LOG("[gamebuild] %s\n", why);
+            remove(tmp);
             ok = false;
         }
     }

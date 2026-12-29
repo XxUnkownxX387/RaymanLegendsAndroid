@@ -79,10 +79,29 @@ class GamelibIdTests(unittest.TestCase):
         gb = read(REPO_ROOT / "runtime" / "gamebuild.c")
         self.assertIn("gamelib_expected_id(game_dir, want, sizeof want)", gb)
 
+    def test_gamebuild_verifies_the_embedded_id_before_writing_the_id_file(self) -> None:
+        gb = read(REPO_ROOT / "runtime" / "gamebuild.c")
+        self.assertIn("gamelib_file_has_id(tmp, base, found, sizeof found)", gb)
+        self.assertLess(gb.index("gamelib_file_has_id(tmp, base"), gb.index('fprintf(f, "%s\\n", want)'))
+        self.assertLess(gb.index("gamelib_file_has_id(tmp, base"), gb.index("rename(tmp, lib)"))
+
+    def test_gamelib_present_checks_the_embedded_id_too(self) -> None:
+        g = read(REPO_ROOT / "runtime" / "gamelib.c")
+        present = g[g.index("bool gamelib_present("):g.index("// Why gamelib_present says no")]
+        self.assertIn("id_matches(c[i], game_dir)", present)
+        self.assertIn("gamelib_file_has_id(c[i], GAMELIB_ID, found, sizeof found)", present)
+
+    def test_embedded_id_reader_looks_for_nul_terminated_id_in_the_file(self) -> None:
+        g = read(REPO_ROOT / "runtime" / "gamelib.c")
+        self.assertIn("bool gamelib_file_has_id(const char *path, const char *id, char *found, size_t found_size)", g)
+        self.assertIn("buf[i + wl] == 0", g)
+        self.assertIn("!memcmp(buf + i, id, wl)", g)
+
     def test_build_log_has_both_ids(self) -> None:
         gb = read(REPO_ROOT / "runtime" / "gamebuild.c")
         self.assertIn("id expected by libmain.so", gb)
         self.assertIn("id written in %s", gb)
+        self.assertIn("linked library embedded id", gb)
 
     def test_version_mismatch_message_has_both_ids(self) -> None:
         g = read(REPO_ROOT / "runtime" / "gamelib.c")

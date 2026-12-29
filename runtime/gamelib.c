@@ -38,6 +38,61 @@ const char *gamelib_base_id(void) {
     return id;
 }
 
+// Reads the library file itself (without loading it) and looks for the NUL-terminated id the entry object has in its
+// tables (tools/gamelib_entry.c: GAMELIB_ID). The .id file is only a claim next to it: a stale .so must not pass.
+bool gamelib_file_has_id(const char *path, const char *id, char *found, size_t found_size) {
+    if (found && found_size) found[0] = 0;
+    if (!path || !id) return false;
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    size_t wl = strlen(id);
+    char buf[65536 + 32];
+    size_t keep = 0;
+    bool match = false, have_found = false;
+    while (!match) {
+        size_t n = fread(buf + keep, 1, sizeof buf - keep, f);
+        if (n == 0) break;
+        size_t total = keep + n;
+        if (wl && total > wl) {
+            for (size_t i = 0; i + wl < total; i++) {
+                if (buf[i] == id[0] && buf[i + wl] == 0 && !memcmp(buf + i, id, wl)) {
+                    match = true;
+                    break;
+                }
+            }
+        }
+        if (!match && found && found_size && !have_found && total > 16) {
+            for (size_t i = 0; i + 16 < total && !match; i++) {
+                if (buf[i + 16] != 0) continue;
+                bool hex = true;
+                for (int j = 0; j < 16; j++) {
+                    char c = buf[i + j];
+                    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+                        hex = false;
+                        break;
+                    }
+                }
+                if (hex) {
+                    size_t copy = 16 < found_size - 1 ? 16 : found_size - 1;
+                    memcpy(found, buf + i, copy);
+                    found[copy] = 0;
+                    have_found = true;
+                    break;
+                }
+            }
+        }
+        size_t need = wl > 16 ? wl : 16;
+        if (total < need) {
+            keep = total;
+        } else {
+            keep = need;
+            memmove(buf, buf + total - keep, keep);
+        }
+    }
+    fclose(f);
+    return match;
+}
+
 // The library's id file (<library>.id, written next to it by the build): its GAMELIB_ID, read without loading it.
 static bool id_matches(const char *lib, const char *game_dir) {
     char path[1100], id[128] = {0};
@@ -213,8 +268,11 @@ bool gamelib_present(const char *game_dir) {
     if (g_tables) return true;
     char c[3][1100];
     int n = candidates(game_dir, c);
-    for (int i = 0; i < n; i++)
-        if (exists(c[i]) && id_matches(c[i], game_dir)) return true;
+    for (int i = 0; i < n; i++) {
+        if (!exists(c[i]) || !id_matches(c[i], game_dir)) continue;
+        char found[128];
+        if (gamelib_file_has_id(c[i], GAMELIB_ID, found, sizeof found)) return true;
+    }
     return false;
 }
 
@@ -235,6 +293,12 @@ void gamelib_absent_reason(const char *game_dir, char *out, size_t cap) {
         while (k && (id[k - 1] == '\n' || id[k - 1] == '\r')) id[--k] = 0;
         char want[128];
         gamelib_expected_id(game_dir, want, sizeof want);
+        if (!strcmp(id, want)) {
+            char found[128] = "?";
+            if (!gamelib_file_has_id(c[i], GAMELIB_ID, found, sizeof found) && !found[0]) snprintf(found, sizeof found, "?");
+            snprintf(out, cap, "%s has id %s in its .id but its library carries %s (wanted %s)", c[i], id, found, want);
+            return;
+        }
         snprintf(out, cap, "%s was built by another app version or for other code mods (its id %s, wanted %s)", c[i], id, want);
         return;
     }
