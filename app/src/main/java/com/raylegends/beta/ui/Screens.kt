@@ -18,6 +18,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.raylegends.beta.BuildService
+import com.raylegends.beta.GameDir
 import com.raylegends.beta.SettingsStore
 
 /** Écrans du menu d'accueil. */
@@ -86,6 +87,11 @@ object Copy {
     const val FutureNote =
         "Les réglages graphiques, audio et commandes seront ajoutés avec le moteur."
     const val Back = "Retour"
+
+    // Choix libre du dossier du jeu (exefs/main + romfs/).
+    const val GameDirChoose = "Choisir le dossier du jeu"
+    const val GameDirCurrent = "Dossier du jeu :"
+    const val GameDirDesc = "Le dossier doit contenir exefs/main et romfs/."
 
     const val DiagnosticExit = "Quitter le diagnostic"
     const val DiagnosticExport = "Exporter"
@@ -642,7 +648,8 @@ object Screens {
         onRetry: () -> Unit,
         onCopyLog: () -> Unit,
         onBack: () -> Unit,
-    ): BuildView = BuildView(activity, ui, onLaunch, onRetry, onCopyLog, onBack)
+        onChooseGameDir: () -> Unit,
+    ): BuildView = BuildView(activity, ui, onLaunch, onRetry, onCopyLog, onBack, onChooseGameDir)
 
     // -------------------------------------------------------------- Paramètres
 
@@ -655,6 +662,7 @@ object Screens {
         onDiagnostic: () -> Unit,
         onChanged: () -> Unit,
         onOpenPlayInfo: () -> Unit,
+        onChooseGameDir: () -> Unit,
     ): View {
         val root = FrameLayout(activity)
         val scroll = ScrollView(activity).apply {
@@ -783,6 +791,24 @@ object Screens {
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(8f) },
+        )
+        card.addView(
+            UiKit.text(
+                activity, ui, Copy.GameDirCurrent + " " + GameDir.get(activity), 10f, Palette.TextMuted,
+            ).apply {
+                setLineSpacing(0f, 1.20f)
+            },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(8f) },
+        )
+        card.addView(
+            GlowButton(activity, Copy.GameDirChoose, Glyph.NEXT, ButtonStyle.SECONDARY, onChooseGameDir),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                maxOf(ui.dp(48f), ui.rawDp(46f)),
             ).apply { topMargin = ui.dp(8f) },
         )
         card.addView(
@@ -986,6 +1012,7 @@ class BuildView(
     onRetry: () -> Unit,
     onCopyLog: () -> Unit,
     onBack: () -> Unit,
+    onChooseGameDir: () -> Unit,
 ) : FrameLayout(activity) {
 
     val progressBar = BuildProgressBar(activity)
@@ -996,6 +1023,7 @@ class BuildView(
     val retryButton: GlowButton
     val copyButton: GlowButton
     val backButton: GlowButton
+    val chooseGameDirButton: GlowButton
 
     init {
         val scroll = ScrollView(activity).apply {
@@ -1150,6 +1178,16 @@ class BuildView(
                 maxOf(ui.dp(46f), ui.rawDp(46f)),
             ).apply { topMargin = ui.dp(8f) },
         )
+        chooseGameDirButton = GlowButton(activity, Copy.GameDirChoose, Glyph.NEXT, ButtonStyle.SECONDARY, onChooseGameDir).apply {
+            visibility = View.GONE
+        }
+        card.addView(
+            chooseGameDirButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                maxOf(ui.dp(46f), ui.rawDp(46f)),
+            ).apply { topMargin = ui.dp(8f) },
+        )
         backButton = GlowButton(activity, Copy.Back, Glyph.BACK, ButtonStyle.GHOST, onBack)
         card.addView(
             backButton,
@@ -1170,6 +1208,7 @@ class BuildView(
                 launchButton.visibility = View.GONE
                 retryButton.visibility = View.GONE
                 errorText.visibility = View.GONE
+                chooseGameDirButton.visibility = View.GONE
             }
             BuildService.STATE_DONE -> {
                 progressBar.setProgress(100)
@@ -1178,6 +1217,7 @@ class BuildView(
                 launchButton.visibility = View.VISIBLE
                 retryButton.visibility = View.GONE
                 errorText.visibility = View.GONE
+                chooseGameDirButton.visibility = View.GONE
             }
             BuildService.STATE_ERROR -> {
                 progressBar.setProgress(0)
@@ -1187,6 +1227,7 @@ class BuildView(
                 errorText.visibility = View.VISIBLE
                 launchButton.visibility = View.GONE
                 retryButton.visibility = View.VISIBLE
+                chooseGameDirButton.visibility = View.VISIBLE
             }
             else -> {
                 progressBar.setProgress(0)
@@ -1195,6 +1236,7 @@ class BuildView(
                 launchButton.visibility = View.GONE
                 retryButton.visibility = View.GONE
                 errorText.visibility = View.GONE
+                chooseGameDirButton.visibility = View.GONE
             }
         }
     }

@@ -377,7 +377,7 @@ public class BuildService extends Service {
     private void runBuildOrThrow(Context ctx) throws BuildFailure {
         File files = ctx.getFilesDir();
         File gen = new File(files, "gen");
-        File gameDir = new File(GameActivity.GAME_DIR);
+        File gameDir = new File(GameDir.get(ctx));
         File nativeDir = new File(ctx.getApplicationInfo().nativeLibraryDir);
 
         clearLog(ctx);

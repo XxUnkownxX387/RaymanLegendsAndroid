@@ -125,3 +125,43 @@ Source brute : export `rayman_logcat.txt` (lignes 28314 à 28323), pas le rappor
   `clang -fsyntax-only` OK sur `runtime/hle/fs_open.c` et `runtime/services/fs.c`. Le run
   appareil reste à faire (pas d'ADB ici) : le prochain export doit contenir la ligne
   `[fs-open]` avec le chemin exact et le Result SDK brut.
+
+## 2026-12-30 — choix libre du dossier du jeu
+
+- **Le chemin codé en dur** était dans `GameActivity.java` (`public static final String GAME_DIR
+  = "/storage/emulated/0/MASU/EXTRACTED/01005FF002E2A000"`), utilisé pour `LARECOMP_GAME_DIR`
+  à la lancement et par `BuildService` pour la construction. Il est remplacé par `GameDir`
+  (nouveau `app/src/main/java/com/raylegends/beta/GameDir.java`) :
+  - `DEFAULT` conserve l'ancien chemin (repli si aucun choix) ;
+  - `get(Context)` renvoie le dossier choisi, mémorisé dans les mêmes SharedPreferences que
+    SettingsStore (`rl_ui_settings`, clé `game_dir`), ou `DEFAULT` ;
+  - `set(Context, String)` enregistre le choix ;
+  - `problems(String)` renvoie la liste des éléments manquants : le dossier doit exister et
+    contenir `exefs/main` (fichier lisible, le main choisi est donc vérifié) et `romfs/`
+    (répertoire). Le chemin est utilisé tel quel (`new File(dirPath)`) : espaces et crochets
+    dans le chemin sont gérés, jamais découpé. Aucun `delete` : aucun fichier du jeu
+    n'est supprimé ni modifié.
+- **Utilisation partout** : `GameActivity` pose `LARECOMP_GAME_DIR` depuis
+  `GameDir.get(this)` (lancement + lecture du romfs via le runtime) ; `BuildService` utilise
+  `new File(GameDir.get(ctx))` (construction). Le dump est lu sur place, inchangé.
+- **Bouton « Choisir le dossier du jeu »** (`Copy.GameDirChoose`, dans `Screens.Copy`) :
+  - dans les réglages (`Screens.settings(..., onChooseGameDir)` affiche le dossier courant
+    via `GameDir.get(activity)` et le bouton) ;
+  - dans l'écran d'échec de construction (`BuildView.chooseGameDirButton`, visible en
+    `BuildService.STATE_ERROR`).
+  - Le dialogue (`MainActivity.chooseGameDir`) préremplit le champ avec le dossier courant ;
+    à la validation, `GameDir.problems(path)` est évalué : si des éléments manquent, un
+    dialogue « Dossier incomplet » liste chaque manquant ; sinon le dossier est enregistré
+    (`GameDir.set`) et un Toast confirme.
+- **Tests** : `tests/test_game_dir_choice.py` (contrats statiques des nouveaux fichiers,
+  du retrait du chemin codé en dur, de l'utilisation de `GameDir` partout, du bouton et du
+  dialogue).
+- **SHA-256 du main du dump (maj 1.2)** : le SHA-256
+  `a5a029597be2ab398e93d28de79867ffdf5cae1713953e8759fad05e21d44064` correspond bien au
+  `exefs/main` du dump local (`/storage/emulated/0/MASU/EXTRACTED/01005FF002E2A000/exefs/main`,
+  NSO, ~10,5 Mo). **tools/patches.py ne le prend pas en charge** : son gate est le build id
+  `c45906eca35a95e6a260b2f369cf07a3`, alors que le build id NSO du dump est
+  `f466da1d713533c2e75f8d19d31909b6` ; `patches_for()` renvoie donc `{}` pour ce dump,
+  les patchs de traduction TLS (free-list) ne s'appliquent pas. Le port (gen.py) sélectionne
+  les patchs par `patches_for(nso.build_id)` : aucun patch n'est inséré pour ce dump.
+

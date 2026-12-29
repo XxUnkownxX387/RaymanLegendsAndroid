@@ -32,7 +32,6 @@ import java.io.OutputStream;
 public class GameActivity extends SDLActivity {
 
     private static final String TAG = "GameActivity";
-    public static final String GAME_DIR = "/storage/emulated/0/MASU/EXTRACTED/01005FF002E2A000";
 
     @Override
     protected String[] getLibraries() {
@@ -49,7 +48,7 @@ public class GameActivity extends SDLActivity {
         setEnv("LARECOMP_NATIVE_LIB_DIR", getApplicationInfo().nativeLibraryDir);
         setEnv("LARECOMP_APP", getPackageName());
         setEnv("LARECOMP_NO_LAUNCHER", "1");
-        setEnv("LARECOMP_GAME_DIR", GAME_DIR);
+        setEnv("LARECOMP_GAME_DIR", GameDir.get(this));
         setEnv("LARECOMP_INTERNAL_DIR", getFilesDir().getAbsolutePath());
 
         // 2) Copier les assets "res" vers <filesDir>/res AVANT super.onCreate.

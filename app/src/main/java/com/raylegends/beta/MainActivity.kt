@@ -25,6 +25,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
@@ -33,6 +34,7 @@ import java.io.File
 import java.io.FileWriter
 import com.raylegends.beta.ui.ArtworkBackdropView
 import com.raylegends.beta.ui.BuildView
+import com.raylegends.beta.ui.Copy
 import com.raylegends.beta.ui.Palette
 import com.raylegends.beta.ui.Screen
 import com.raylegends.beta.ui.Screens
@@ -150,11 +152,11 @@ class MainActivity : Activity() {
             Screen.PLAY_INFO -> Screens.playInfo(this, ui, versionLine, ::goBack, ::openSettings, ::openGame)
             Screen.SETTINGS -> Screens.settings(
                 this, ui, store, versionLine, ::goBack, ::openDiagnostic, ::applySettings,
-                ::openPlayInfo,
+                ::openPlayInfo, ::chooseGameDir,
             )
             Screen.DIAGNOSTIC -> buildDiagnostic()
             Screen.BUILD -> Screens.buildView(
-                this, ui, ::openGame, ::retryBuild, ::copyBuildLog, ::goBack,
+                this, ui, ::openGame, ::retryBuild, ::copyBuildLog, ::goBack, ::chooseGameDir,
             )
         }
         currentView = next
@@ -393,6 +395,37 @@ class MainActivity : Activity() {
     }
 
     private fun openSettings() = show(Screen.SETTINGS)
+
+    // ------------------------------------------------------------- Choix du dossier du jeu
+
+    /**
+     * Ouvre un dialogue pour saisir le dossier du jeu. Le dossier choisi doit
+     * contenir exefs/main et romfs/ ; sinon, chaque élément manquant est affiché.
+     */
+    private fun chooseGameDir() {
+        val input = EditText(this)
+        input.setText(GameDir.get(this))
+        AlertDialog.Builder(this)
+            .setTitle(Copy.GameDirChoose)
+            .setMessage(Copy.GameDirDesc)
+            .setView(input)
+            .setPositiveButton("OK") { _, _ ->
+                val path = input.text.toString().trim()
+                val problems = GameDir.problems(path)
+                if (problems.isEmpty()) {
+                    GameDir.set(this, path)
+                    Toast.makeText(this, "Dossier du jeu enregistré : $path", Toast.LENGTH_SHORT).show()
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle("Dossier incomplet")
+                        .setMessage(problems.joinToString("\n") { "- $it" })
+                        .setPositiveButton("OK") { _, _ -> }
+                        .show()
+                }
+            }
+            .setNegativeButton("Annuler") { dialog, _ -> dialog.dismiss() }
+            .show()
+    }
 
     private fun openDiagnostic() = show(Screen.DIAGNOSTIC)
 
