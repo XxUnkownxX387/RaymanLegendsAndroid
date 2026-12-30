@@ -66,6 +66,26 @@ FrameDiagCounters frame_diag_take(void) {
     return c;
 }
 
+// The game thread's current activity (kernel_game_activity): "cpu", "sleep", "mutex",
+// "condvar", "svc" or "fichier <path>".
+void kernel_game_activity(char *buf, size_t size);
+
+void frame_diag_game_wait(uint64_t wait_ns) {
+    if (wait_ns <= FRAME_DIAG_HITCH_THRESHOLD_NS) return;
+    char act[256];
+    kernel_game_activity(act, sizeof act);
+    uint32_t n = atomic_fetch_add_explicit(&g_hitch_lines, 1u, memory_order_relaxed);
+    if (n >= FRAME_DIAG_HITCH_LIMIT) {
+        if (atomic_fetch_add_explicit(&g_hitch_suppressed, 1u, memory_order_relaxed) == 0)
+            LOG("[hitch] game wait %llu ms further waits over 25 ms suppressed (limit=%u); see exported log\n",
+                (unsigned long long)(wait_ns / 1000000ull), FRAME_DIAG_HITCH_LIMIT);
+        return;
+    }
+    char line[512];
+    snprintf(line, sizeof line, "[hitch] game wait %.1f ms: the game thread is %s", (double)wait_ns / 1e6, act);
+    LOG("%s\n", line);
+}
+
 void frame_diag_hitch(uint64_t frame, uint64_t period_ns, uint64_t game_ns, uint64_t render_ns,
                       uint64_t gpu_ns, uint64_t blocked_ns, uint64_t vsync_ns, int present_interval,
                       const FrameDiagCounters *c) {

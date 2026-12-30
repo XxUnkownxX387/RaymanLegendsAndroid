@@ -554,6 +554,19 @@ class HomeUiTests(unittest.TestCase):
         self.assertIn('android:name=".GameActivity"', manifest)
         self.assertIn('android:exported="false"', manifest)
         self.assertIn("android.permission.MANAGE_EXTERNAL_STORAGE", manifest)
+        # Le jeu est aussi en paysage (sensorLandscape) et ne doit pas être recréé
+        # à la rotation (configChanges), sinon SDLActivity.onCreate verrouille l'app.
+        game = manifest[manifest.index('android:name=".GameActivity"'):]
+        self.assertIn('android:screenOrientation="sensorLandscape"', game)
+        self.assertIn('android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"', game)
+
+    def test_game_activity_propagates_rotation_without_recreation(self) -> None:
+        ga = read(APP / "GameActivity.java")
+        self.assertIn("import android.content.res.Configuration;", ga)
+        self.assertIn("public void onConfigurationChanged(Configuration newConfig) {", ga)
+        self.assertIn("super.onConfigurationChanged(newConfig);", ga)
+        self.assertIn("SDLActivity.getCurrentRotation()", ga)
+        self.assertIn("SDLActivity.onNativeRotationChanged(rotation);", ga)
 
     def test_no_reference_to_the_visual_reference_project(self) -> None:
         for path in APP.rglob("*.kt"):

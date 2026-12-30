@@ -41,3 +41,7 @@ FrameDiagCounters frame_diag_take(void);
 void frame_diag_hitch(uint64_t frame, uint64_t period_ns, uint64_t game_ns, uint64_t render_ns,
                       uint64_t gpu_ns, uint64_t blocked_ns, uint64_t vsync_ns, int present_interval,
                       const FrameDiagCounters *c);
+
+// One bounded [hitch] line when the render thread waited > 25 ms for the game
+// (the game thread's activity is described by kernel_game_activity).
+void frame_diag_game_wait(uint64_t wait_ns);

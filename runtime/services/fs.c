@@ -15,6 +15,7 @@
 
 #include "../benchmark_perf.h"
 #include "../frame_diag.h"
+#include "../kernel.h"
 #include "../mods.h"
 #include "../hle.h"
 #include "../ipc.h"
@@ -1251,7 +1252,9 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         plat_write_prepare(b->addr, size);
         uint64_t bench_read_t = bench_clock();
         uint64_t diag_read_t = plat_now_ns();
+        kernel_file_begin(f->path, 1);  // 1: read
         ssize_t n = pread_guest(f->fd, (void *)(uintptr_t)b->addr, (size_t)size, (uint64_t)off);
+        kernel_file_end();
         frame_diag_file(plat_now_ns() - diag_read_t);
         bench_io_done(BP_FILE_NS, BP_FILE_BYTES, bench_read_t, n > 0 ? (uint64_t)n : 0);
         save_read(f, off, size);
@@ -1271,7 +1274,9 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         save_dirty(f->save);
         save_journal_file(f);
         if (f->save && save_game_path(f->path)) save_game_written = true;
+        kernel_file_begin(f->path, 2);  // 2: write
         if (pwrite(f->fd, (void *)(uintptr_t)a->addr, (size_t)size, off) < 0) resp->result = errno_result();
+        kernel_file_end();
         if (f->save) pthread_mutex_unlock(&save_mutex);
         break;
     }

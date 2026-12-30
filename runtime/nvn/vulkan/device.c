@@ -1293,7 +1293,8 @@ static VkPresentModeKHR present_mode(void) {
 }
 
 #ifdef __ANDROID__
-static bool surface_lost;  // (android_surface_ready makes the surface and swapchain again at the next frame)
+static _Atomic bool surface_lost;  // (android_surface_ready makes the surface and swapchain again at the next frame)
+static _Atomic bool g_surface_dirty;  // set by the window-surface event watch; consumed by android_surface_ready
 
 // The surface went away under a swapchain being made (back from the background with the new window at the old one's
 // address, so it looked unchanged: issue #108's FATAL): no swapchain now; the next frame makes the surface again.
@@ -1356,7 +1357,7 @@ static void swapchain_surface_lost(VkSwapchainKHR old) {
     g_vk.sc_count = 0;
     if (old) vkDestroySwapchainKHR(g_vk.dev, old, NULL);
     g_vk.swapchain = VK_NULL_HANDLE;
-    surface_lost = true;
+    __atomic_store_n(&surface_lost, 1, __ATOMIC_RELEASE);
 }
 #endif
 
@@ -1617,14 +1618,22 @@ static void android_frame_rate(struct ANativeWindow *aw) {
 
 static bool android_surface_ready(void) {  // false: no window to draw into now
     struct ANativeWindow *aw = android_window();
-    if (!aw) { surface_lost = true; return false; }
+    if (!aw) { __atomic_store_n(&surface_lost, 1, __ATOMIC_RELEASE); return false; }
+    // A window surface change (rotation, resize, display change, background/foreground) invalidates the
+    // current surface and swapchain: the next frame makes the surface and swapchain again for the
+    // current window (same ANativeWindow pointer).
+    if (atomic_load_explicit(&g_surface_dirty, memory_order_acquire)) {
+        atomic_store_explicit(&g_surface_dirty, false, memory_order_relaxed);
+        LOG("[vk] window surface invalidated (rotation/resize/background): made again\n");
+        __atomic_store_n(&surface_lost, 1, __ATOMIC_RELEASE);
+    }
     android_frame_rate(aw);
-    if (aw == surface_aw && !surface_lost && g_vk.swapchain && want_fifo120() != g_sc_fifo120) {
+    if (aw == surface_aw && !__atomic_load_n(&surface_lost, __ATOMIC_ACQUIRE) && g_vk.swapchain && want_fifo120() != g_sc_fifo120) {
         LOG("[vk] Frame rate 120 %s: the swapchain made again (%s)\n", want_fifo120() ? "on" : "off",
             want_fifo120() ? "FIFO" : "the usual present mode");
         recreate_swapchain();
     }
-    if (aw == surface_aw && !surface_lost) return true;
+    if (aw == surface_aw && !__atomic_load_n(&surface_lost, __ATOMIC_ACQUIRE)) return true;
     WdMark wd_mark = vk_wd_enter(WD_R_SWAPCHAIN, 1);  // (freeze watchdog)
     vkDeviceWaitIdle(g_vk.dev);
     for (uint32_t i = 0; i < g_vk.sc_count; i++) vk_rp_forget_view(g_vk.sc_views[i]), vkDestroyImageView(g_vk.dev, g_vk.sc_views[i], NULL);
@@ -1634,7 +1643,7 @@ static bool android_surface_ready(void) {  // false: no window to draw into now
     g_vk.swapchain = VK_NULL_HANDLE;
     vkDestroySurfaceKHR(g_vk.inst, g_vk.surface, NULL);
     android_create_surface(aw);
-    surface_lost = false;
+    __atomic_store_n(&surface_lost, 0, __ATOMIC_RELEASE);
     LOG("[vk] window surface made again (the app came back from the background)\n");
     create_swapchain();
     vk_wd_leave(wd_mark);
@@ -1763,7 +1772,7 @@ static bool frame_begin_timed(const float clear[4], uint64_t render_start) {
     }
 #ifdef __ANDROID__
     if (timing) vk_timing_trace_wait(VK_TIMING_ACQUIRE, SDL_GetTicksNS() - trace_start);
-    if (r == VK_ERROR_SURFACE_LOST_KHR) { surface_lost = true; return false; }  // (made again at the next frame)
+    if (r == VK_ERROR_SURFACE_LOST_KHR) { __atomic_store_n(&surface_lost, 1, __ATOMIC_RELEASE); return false; }  // (made again at the next frame)
 #endif
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { LOG("[vk] acquire failed: %d\n", r); return false; }
     cur_frame.acquired = acquire_sem[slot];
@@ -1984,7 +1993,7 @@ static void late_flush(void) {
     late.r = VK_SUCCESS;
     pthread_mutex_unlock(&late.m);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) recreate_swapchain();
-    else if (r == VK_ERROR_SURFACE_LOST_KHR) surface_lost = true;
+    else if (r == VK_ERROR_SURFACE_LOST_KHR) __atomic_store_n(&surface_lost, 1, __ATOMIC_RELEASE);
 }
 
 static bool late_give(uint32_t img, uint64_t hold) {
@@ -2091,7 +2100,7 @@ void vk_frame_end(const char *shot_path) {
     if (display_timing && r >= 0) vsync_update(queued);
     if (trace_start) vk_timing_trace_wait(VK_TIMING_PRESENT, SDL_GetTicksNS() - trace_start);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) recreate_swapchain();  // (SUBOPTIMAL: every frame of an unrotated swapchain)
-    else if (r == VK_ERROR_SURFACE_LOST_KHR) surface_lost = true;
+    else if (r == VK_ERROR_SURFACE_LOST_KHR) __atomic_store_n(&surface_lost, 1, __ATOMIC_RELEASE);
 #else
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) recreate_swapchain();
 #endif
@@ -2802,6 +2811,26 @@ static bool SDLCALL background_watch(void *user, SDL_Event *e) {
     else if (e->type == SDL_EVENT_WILL_ENTER_FOREGROUND) g_background_count++, nvn_background(false);
     return true;
 }
+// Window surface invalidation (rotation, resize, display change, background/foreground): the window's
+// ANativeWindow or its size/transform can change without the activity being recreated (sensorLandscape
+// + configChanges on the activities). The Vulkan surface and swapchain are made again for the
+// current window at the next frame (android_surface_ready).
+static bool SDLCALL surface_dirty_watch(void *user, SDL_Event *e) {
+    (void)user;
+    switch (e->type) {
+    case SDL_EVENT_WINDOW_RESIZED:
+    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+    case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+    case SDL_EVENT_DISPLAY_ORIENTATION:
+    case SDL_EVENT_DID_ENTER_BACKGROUND:
+    case SDL_EVENT_WILL_ENTER_FOREGROUND:
+        __atomic_store_n(&g_surface_dirty, 1, __ATOMIC_RELEASE);
+        break;
+    default:
+        break;
+    }
+    return true;
+}
 #endif
 
 void ui_window_init(void) {
@@ -2810,6 +2839,7 @@ void ui_window_init(void) {
 #ifdef __ANDROID__
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");  // (the back button opens the menu: ui/touch_controls.mm)
     SDL_AddEventWatch(background_watch, NULL);
+    SDL_AddEventWatch(surface_dirty_watch, NULL);
 #endif
     settings_load();
 #ifdef __ANDROID__

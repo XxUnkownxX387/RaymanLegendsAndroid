@@ -36,7 +36,9 @@
         <!-- Le runtime natif (SDL) s'exécute ici ; aucun intent-filter : lancé par le menu. -->
         <activity
             android:name=".GameActivity"
-            android:exported="false" />
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode" />
 
         <!-- Traduction du code du jeu sur l'appareil (runtime/gamebuild.c), en service de premier plan. -->
         <service

@@ -11,6 +11,8 @@
 #include "../settings.h"
 #include "../ipc.h"
 #include "../audio_tap.h"
+#include "../audio_pace.h"
+#include "../audio_capture.h"
 
 // ------------------------------------------------------------------ audren: a CPU mixer modelled on
 // Ryujinx's AudioRenderer (VoiceState / DataSourceHelper / StateUpdater, copies in notes/ryujinx_audio).
@@ -1194,7 +1196,9 @@ static void wav_header(FILE *f, uint32_t rate, uint32_t channels, uint32_t bytes
 static void wav_close_session_locked(const char *reason) {
     if (g_wav.file) {
         wav_header(g_wav.file, g_wav.rate, g_wav.channels, (uint32_t)g_wav.bytes);
-        fflush(g_wav.file);
+        if (fflush(g_wav.file) != 0 || ferror(g_wav.file))
+            LOG("[audio-wav] flush failed path=%s bytes=%llu\n", getenv("LARECOMP_AUDIO_WAV"),
+                (unsigned long long)g_wav.bytes);
         fclose(g_wav.file);
         g_wav.file = NULL;
         LOG("[audio-wav] capture finished reason=%s bytes=%llu spec=%uHz/%uch/f32\n", reason,
@@ -1210,6 +1214,7 @@ static void SDLCALL audio_wav_postmix(void *userdata, const SDL_AudioSpec *spec,
         uint32_t frames = (uint32_t)(buflen / ((int)sizeof(float) * spec->channels));
         if (frames) audio_tap_postmix(buffer, frames, (uint32_t)spec->freq, (uint32_t)spec->channels);
     }
+    uint32_t skip = 0;   // samples before the first non-null one (first buffer only)
     const void *self = userdata;
     pthread_mutex_lock(&g_wav.lock);
     if (g_wav.finished) {
@@ -1221,15 +1226,15 @@ static void SDLCALL audio_wav_postmix(void *userdata, const SDL_AudioSpec *spec,
         return;
     }
     if (!g_wav.owner) {
-        // Wait for a non-silent mix before choosing the owner (another logical device may be the audible one).
-        bool nonzero = false;
+        // Wait for a non-null sample before choosing the owner (another logical device may be the audible one).
+        // The capture starts at the first non-null sample.
         int nsamples = buflen / (int)sizeof(float);
-        for (int i = 0; i < nsamples; i++)
-            if (buffer[i] != 0.0f) { nonzero = true; break; }
-        if (!nonzero) {
+        uint32_t first = audio_first_nonzero_frame_f32(buffer, (uint32_t)nsamples);
+        if ((uint32_t)nsamples <= first) {
             pthread_mutex_unlock(&g_wav.lock);
             return;
         }
+        skip = first;
         if (!g_wav.file) {
             const char *path = getenv("LARECOMP_AUDIO_WAV");
             if (!path || !*path) {
@@ -1275,7 +1280,9 @@ static void SDLCALL audio_wav_postmix(void *userdata, const SDL_AudioSpec *spec,
         return;
     }
     uint64_t frame = (uint64_t)g_wav.channels * 4u;
-    uint64_t size = ((uint64_t)buflen / frame) * frame;  // whole frames only
+    uint32_t nsamples = (uint32_t)(buflen / (int)sizeof(float));
+    uint64_t count = nsamples > skip ? (uint64_t)nsamples - skip : 0;
+    uint64_t size = (count / g_wav.channels) * frame;  // whole frames only, from the first non-null sample
     if (g_wav.bytes >= g_wav.max_bytes) {
         wav_close_session_locked("20s");
         pthread_mutex_unlock(&g_wav.lock);
@@ -1284,8 +1291,7 @@ static void SDLCALL audio_wav_postmix(void *userdata, const SDL_AudioSpec *spec,
     uint64_t remaining = g_wav.max_bytes - g_wav.bytes;
     if (size > remaining) size = remaining;
     if (size) {
-        fwrite(buffer, 1, (size_t)size, g_wav.file);
-        g_wav.bytes += size;
+        g_wav.bytes += audio_write_all(g_wav.file, (const char *)buffer + (size_t)(skip * 4u), (size_t)size);
         wav_header(g_wav.file, g_wav.rate, g_wav.channels, (uint32_t)g_wav.bytes);
         fflush(g_wav.file);
     }
@@ -1355,7 +1361,8 @@ static void *renderer_tick(void *arg) {
         }
     }
     uint64_t period_ns = r->sample_rate ? (uint64_t)N * 1000000000ull / r->sample_rate : 5000000ull;
-    uint64_t next_render = 0;
+    AudioPace pace;
+    audio_pace_init(&pace, period_ns);
     bool primed = false;
     Drain drain = {0};
     AudioDiag diag;
@@ -1366,10 +1373,14 @@ static void *renderer_tick(void *arg) {
             if (primed) {
                 // Fill once to the latency target, then mix one N-sample frame per period instead of
                 // draining the queue in a burst whenever the device removes a callback's worth of audio.
-                if (!drain.stalled && next_render) {
+                // Pacing is on absolute deadlines (next += period_ns): a late wakeup is caught up
+                // only up to AUDIO_PACE_MISS_LIMIT frames, then the schedule resynchronizes.
+                if (!drain.stalled && pace.next) {
                     uint64_t t = mono_ns();
-                    if (next_render > t) {
-                        struct timespec ts = {0, (long)(next_render - t)};
+                    if (t > pace.next && audio_pace_owed(&pace, t) > AUDIO_PACE_MISS_LIMIT)
+                        audio_pace_resync(&pace, t);
+                    if (pace.next > t) {
+                        struct timespec ts = {0, (long)(pace.next - t)};
                         nanosleep(&ts, NULL);
                     }
                 }
@@ -1404,10 +1415,10 @@ static void *renderer_tick(void *arg) {
             if (!primed) {
                 if (SDL_GetAudioStreamQueued(r->stream) >= target) {
                     primed = true;
-                    next_render = mono_ns() + period_ns;
+                    audio_pace_start(&pace, mono_ns());
                 }
             } else {
-                next_render = mono_ns() + period_ns;
+                audio_pace_advance(&pace);
             }
         }
         if (mono_ns() - diag.last_ns >= 1000000000ull) {
@@ -1934,6 +1945,7 @@ void audio_stop(void) {
         if (g_outs[i]) { audout_free(g_outs[i]); g_outs[i] = NULL; n++; }
     }
     audio_wav_stop_all();
+    audio_tap_stop();
     if (n) LOG("[audio] reboot: %d outputs closed\n", n);
 }
 RT_ON_RESET(audio_reset) { audio_stop(); }

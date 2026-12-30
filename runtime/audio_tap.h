@@ -47,3 +47,5 @@ void audio_tap_voice_capture(uint32_t voice, uint32_t channel, const void *pcm_f
 void audio_tap_voice_log(const AudioTapVoiceInfo *v);
 void audio_tap_mix(const void *pcm_f32, uint32_t frames, uint32_t rate, uint32_t channels);
 void audio_tap_postmix(const void *pcm_f32, uint32_t frames, uint32_t rate, uint32_t channels);
+// Stop every capture: flush and close the sidecar files (called by audio_stop).
+void audio_tap_stop(void);

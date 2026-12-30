@@ -101,7 +101,9 @@ static void *render_main(void *arg) {
         if (q_head == q_tail) {
             uint64_t diag_wait_t0 = plat_now_ns();
             while (q_head == q_tail) pthread_cond_wait(&q_more, &q_lock);
-            frame_diag_wait(FRAME_DIAG_WAIT_GAME, plat_now_ns() - diag_wait_t0);
+            uint64_t diag_wait_ns = plat_now_ns() - diag_wait_t0;
+            frame_diag_wait(FRAME_DIAG_WAIT_GAME, diag_wait_ns);
+            frame_diag_game_wait(diag_wait_ns);  // logs the game thread's activity when the wait > 25 ms
         }
         Req r = q[q_head % QN];
         pthread_mutex_unlock(&q_lock);

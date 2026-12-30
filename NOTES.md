@@ -347,3 +347,73 @@ nouveau stub ; aucun allocateur ni `free` n'est modifié.
   l'absence des blocs nuls de 480 trames dans le mix, lire les lignes `[audio-tap] voice=`
   et le suffixe `wait[...]` des lignes `[hitch]` `render-cpu`.
 
+
+## 2026-12-30 — 6 points : cadence audio absolue, captures, activité du thread jeu, rotations
+
+### Point 1 : cadence audio sur échéance absolue (`runtime/audio_pace.h`)
+
+- Nouveau planificateur pur `runtime/audio_pace.h` (`static inline`) : `AudioPace` avec `period_ns` et
+  `next` (échéance absolue), `audio_pace_init/start/advance/resync/owed`. `advance` fait `next += period_ns`
+  (une trame par période); `resync` repasse à `next = now + period_ns`. Un réveil tardif est rattrapé
+  (`owed = (now - next) / period_ns`) mais le rattrapage est borné à `AUDIO_PACE_MISS_LIMIT` (2 trames) :
+  au-delà, la période est resynchronisée (pas de rafale).
+- `runtime/services/audio.c` `renderer_tick` : `next_render` (remis à `mono_ns() + period_ns` après
+  chaque trame, perdant le retard) est remplacé par `AudioPace pace` ; le sommeil d'attente se fait sur
+  l'échéance absolue, et la resynchronisation se fait quand `audio_pace_owed(...) > AUDIO_PACE_MISS_LIMIT`.
+  En mode `drain.stalled`, `drain_wait` reste le seul pilote du rythme (inchangé).
+- Simulation des réveils tardifs : `tests/audio_pace_sim.c` (compile avec clang/gcc via
+  `tests/test_audio_pace.py`) : trames dues à `k*period` en régime stable, rattrapage borné (2 périodes
+  au maximum) après un dépassement de 2 périodes, resynchronisation après un dépassement de 4 périodes.
+
+### Point 2 : captures à partir du premier échantillon non nul + écritures complètes
+
+- Nouveau helper pur `runtime/audio_capture.h` : `audio_first_nonzero_frame_s16/f32` (premier échantillon
+  non nul) et `audio_write_all` (boucle sur `fwrite` court).
+- `runtime/audio_tap.c` : les flux TapStream (Opus/mix/postmix) et les flux voix (`audio_tap_voice_capture`)
+  ignorent les échantillon non nuls avant le premier non nul pour l'ouverture de la capture et l'écriture ;
+  les écritures passent par `audio_write_all`. Le WAV postmix (`runtime/services/audio.c` `audio_wav_postmix`)
+  fait de même (le premier buffer avec un échantillon non nul définit le début du fichier).
+- `wav_close_session_locked` vérifie `fflush`/`ferror`; les writes du WAV et des sidecars passent par
+  `audio_write_all`.
+- Nouvelle API `audio_tap_stop()` (audio_tap.c/.h), appelée par `audio_stop()` (`audio.c`) : flush +
+  `fclose` des fichiers sidecar (opus/mix/postmix/voix) avec log final `capture stopped reason=stop`,
+  et reset de l'état de démarrage pour un boot ultérieur.
+
+### Point 3 : activité du thread jeu quand le rendu attend "game" > 25 ms
+
+- `runtime/kernel.h/.c` : `KThread` gagne `wait_since` (posé dans `block_current` et autour du sommeil
+  `SleepThread`, effacé à la sortie), `file_path`/`file_since`/`file_op` ; hooks `kernel_file_begin(path, op)`
+  / `kernel_file_end()` ; `g_game_thread` (le thread principal, posé dans `kernel_create_main_thread`) et
+  `kernel_game_activity(char *buf, size_t size)` qui décrit l'activité : "cpu", "sleep" (attente),
+  "mutex", "condvar", "svc", "fichier <path>".
+- `runtime/services/fs.c` : les lectures (cmd 0) et écritures (cmd 1) des fichiers hôtes passent par
+  `kernel_file_begin(f->path, 1/2)` / `kernel_file_end()`.
+- `runtime/frame_diag.c/.h` : `frame_diag_game_wait(wait_ns)` émet une ligne `[hitch]` bornée (limite 512)
+  quand le wait dépasse 25 ms ; appelée depuis `render_main` (async.c) après l'attente `q_more`.
+
+### Point 4 : le jeu est forcé en paysage
+
+- `app/src/main/AndroidManifest.xml` : `.GameActivity` a `android:screenOrientation="sensorLandscape"`
+  et `android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"` (comme
+  `.MainActivity`).
+- `GameActivity.java` : override `onConfigurationChanged(Configuration)` qui appelle `super` puis propage
+  la rotation courante (`SDLActivity.getCurrentRotation()` → `SDLActivity.onNativeRotationChanged(rotation)`).
+
+### Point 5 : crash après rotations / écran verrouillé / changement d'appli
+
+- Cause (statique) : sans `configChanges`, une rotation recrée l'activité `GameActivity` ; `SDLActivity.onCreate`
+  voit `mActivityCreated` et fait `System.exit(0)` an activity re-created. Les deux activités ont donc
+  `sensorLandscape` + `configChanges` (le menu déjà, le jeu maintenant).
+- `GameActivity` propage la rotation à SDL dans `onConfigurationChanged`.
+- `runtime/nvn/vulkan/device.c` : `surface_lost` devient atomique ; un nouveau watch SDL
+  (`surface_dirty_watch`) observe `WINDOW_RESIZED`, `WINDOW_PIXEL_SIZE_CHANGED`, `WINDOW_DISPLAY_CHANGED`,
+  `DISPLAY_ORIENTATION`, `DID_ENTER_BACKGROUND`, `WILL_ENTER_FOREGROUND` et pose `g_surface_dirty` ;
+  `android_surface_ready()` consomme ce flag (log `[vk] window surface invalidated ...`) et force la
+  recréation de la surface Vulkan et du swapchain pour la fenêtre courante (même pointeur).
+
+### Tests
+
+- `tests/test_audio_pace.py` (planificateur pur + `tests/audio_pace_sim.c` avec réveils tardifs) et
+  `tests/test_audio_capture.py` (`tests/audio_capture_sim.c`) ; `tests/test_runtime_contracts.py`
+  (tokens du nouveau code) et `tests/test_home_ui.py` (manifest GameActivity, override rotation) ; les
+  tests C sont compilés seulement s'il y a un compilateur hôte (sinon skip).

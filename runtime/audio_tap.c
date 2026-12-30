@@ -9,6 +9,7 @@
 // starvation budget).
 #include "audio_tap.h"
 #include "rt.h"
+#include "audio_capture.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -187,16 +188,22 @@ static void tap_capture_open(TapStream *s) {
 static void tap_stream_append_locked(TapStream *s, const void *data, uint32_t frames) {
     bool s16 = s->bytes_per_sample == 2;
     tap_analyze(s, data, frames, s16);
-    tap_capture_open(s);
+    // The capture starts at the first non-null sample.
+    uint32_t skip = 0;
+    if (!s->capture_started) {
+        uint32_t first = s16 ? audio_first_nonzero_frame_s16(data, frames) : audio_first_nonzero_frame_f32(data, frames);
+        if (first < frames) {
+            tap_capture_open(s);  // opens the capture at the first non-null sample
+            skip = first;         // the null samples before it are not captured
+        }
+    }
     if (s->file && s->written < s->max_bytes) {
         uint64_t frame_bytes = (uint64_t)s->channels * s->bytes_per_sample;
-        uint64_t want = (uint64_t)frames * frame_bytes;
+        uint64_t avail = (uint64_t)(frames - skip) * frame_bytes;
         uint64_t remaining = s->max_bytes - s->written;
-        if (frame_bytes) remaining -= remaining % frame_bytes;  // whole frames only
-        if (want > remaining) want = remaining;
-        if (want) {
-            size_t n = fwrite(data, 1, (size_t)want, s->file);
-            s->written += n;
+        if (avail > remaining) avail = remaining;
+        if (avail) {
+            s->written += audio_write_all(s->file, (const char *)data + (size_t)(skip * s->bytes_per_sample), (size_t)avail);
         }
         if (s->written >= s->max_bytes) {
             fclose(s->file);
@@ -218,6 +225,33 @@ static void tap_stream_append_locked(TapStream *s, const void *data, uint32_t fr
             (unsigned long long)a->align0, (unsigned long long)a->align240, (unsigned long long)a->align_other,
             (unsigned long long)a->periodic1920, (unsigned long long)a->max_run,
             (unsigned long long)s->written, s->file ? s->path : (s->capture_full ? "full" : "none"));
+    }
+}
+
+// Close a TapStream capture file (if open) and reset its start flag, for a reboot.
+static void tap_stream_close_capture(TapStream *s) {
+    if (s->file) {
+        if (fflush(s->file) != 0 || ferror(s->file))
+            LOG("[audio-tap] capture flush failed stage=%s id=%d path=%s\n", s->stage, s->id, s->path);
+        fclose(s->file);
+        s->file = NULL;
+        LOG("[audio-tap] capture stopped reason=stop stage=%s id=%d bytes=%llu spec=%uHz/%uch/%s\n",
+            s->stage, s->id, (unsigned long long)s->written, s->rate, s->channels,
+            s->bytes_per_sample == 2 ? "s16le" : "f32le");
+    }
+    s->capture_started = false;
+}
+
+// Close a voice capture file (if open) and reset its start flag, for a reboot.
+static void tap_voice_close_capture(TapVoiceStream *s) {
+    if (s->file) {
+        if (fflush(s->file) != 0 || ferror(s->file))
+            LOG("[audio-tap] capture flush failed stage=voice voice=%u ch=%u path=%s\n",
+                s->voice, s->channel, s->path);
+        fclose(s->file);
+        s->file = NULL;
+        LOG("[audio-tap] capture stopped reason=stop stage=voice voice=%u ch=%u bytes=%llu spec=%uHz/1ch/f32le\n",
+            s->voice, s->channel, (unsigned long long)s->written, s->rate);
     }
 }
 
@@ -349,13 +383,21 @@ void audio_tap_voice_capture(uint32_t voice, uint32_t channel, const void *pcm_f
                 s->cur_zero_run = 0;
             }
         }
-        voice_capture_open(s);
+        // The capture starts at the first non-null sample.
+        uint32_t skip = 0;
+        if (!s->file) {
+            uint32_t first = audio_first_nonzero_frame_f32(pcm_f32, n);
+            if (first < n) {
+                voice_capture_open(s);
+                skip = first;
+            }
+        }
         if (s->file && s->written < s->max_bytes) {
-            uint64_t want = (uint64_t)n * 4ull;
+            uint64_t want = (uint64_t)(n - skip) * 4ull;
             uint64_t remaining = s->max_bytes - s->written;
-            if (want > remaining) want = remaining - remaining % 4ull;
+            if (want > remaining) want = remaining;
             if (want) {
-                s->written += fwrite(pcm_f32, 1, (size_t)want, s->file);
+                s->written += audio_write_all(s->file, (const char *)pcm_f32 + (size_t)(skip * 4ull), (size_t)want);
             }
             if (s->written >= s->max_bytes) {
                 fclose(s->file);
@@ -423,5 +465,15 @@ void audio_tap_postmix(const void *pcm_f32, uint32_t frames, uint32_t rate, uint
     if (!g_postmix.used) stream_init(&g_postmix, "postmix", -1, 0, 0, 4);
     tap_stream_format_locked(&g_postmix, rate, channels);
     tap_stream_append_locked(&g_postmix, pcm_f32, frames);
+    pthread_mutex_unlock(&g_lock);
+}
+
+// Stop every capture: flush and close the sidecar files (called by audio_stop).
+void audio_tap_stop(void) {
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < g_nopus; i++) tap_stream_close_capture(&g_opus[i]);
+    tap_stream_close_capture(&g_mix);
+    tap_stream_close_capture(&g_postmix);
+    for (int i = 0; i < g_nvoices; i++) tap_voice_close_capture(&g_voices[i]);
     pthread_mutex_unlock(&g_lock);
 }

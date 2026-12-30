@@ -1,6 +1,7 @@
 package com.raylegends.beta;
 
 import android.content.res.AssetManager;
+import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
 import android.system.Os;
@@ -66,6 +67,18 @@ public class GameActivity extends SDLActivity {
             setShowWhenLocked(true);
             setTurnScreenOn(true);
         }
+    }
+
+    // Le manifest demande sensorLandscape + configChanges pour cette activité :
+    // une rotation ne recrée pas l'activité (sinon SDLActivity.onCreate verrouille
+    // l'app avec System.exit(0) sur la recréation non autorisée). Le code natif
+    // doit voir la nouvelle orientation : on propage la rotation courante à SDL.
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        int rotation = SDLActivity.getCurrentRotation();
+        SDLActivity.onNativeRotationChanged(rotation);
+        Log.i(TAG, "configuration changed: rotation=" + rotation);
     }
 
     // ------------------------------------------------------------- Environnement

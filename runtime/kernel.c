@@ -1,4 +1,5 @@
 // A small Horizon kernel: handles, threads, synchronization, memory, and the SVC dispatcher.
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -27,6 +28,9 @@
 
 pthread_mutex_t g_klock = PTHREAD_MUTEX_INITIALIZER;
 static __thread KThread *t_cur;
+
+// The main (game) thread: what it is currently doing (kernel_game_activity).
+static KThread *g_game_thread;
 
 // ------------------------------------------------------------------ handle table
 #define MAX_HANDLES 4096
@@ -760,6 +764,7 @@ KThread *kernel_create_main_thread(uint64_t entry, uint64_t stack_size, int prio
     KThread *t = thread_new(entry, 0, stack + stack_size, prio, 0);
     if (!t) FATAL("[kernel] TLS region full: cannot create the main thread\n");
     t->handle = kernel_new_handle(&t->obj);
+    g_game_thread = t;
     return t;
 }
 
@@ -1284,6 +1289,7 @@ static uint32_t block_current(int64_t timeout_ns) {
     KThread *t = t_cur;
     struct timespec ts;
     if (timeout_ns >= 0) deadline(&ts, timeout_ns);
+    t->wait_since = plat_now_ns();  // the thread started blocking
     waitlist_add(t);
 #ifdef __ANDROID__
     int kind0 = t->wait_kind;
@@ -1331,7 +1337,41 @@ static uint32_t block_current(int64_t timeout_ns) {
         }
     }
     waitlist_remove(t);
+    t->wait_since = 0;
     return t->wait_result;
+}
+
+// Game-thread activity (kernel_game_activity): what the main (game) thread is currently
+// doing: "cpu", "sleep", "mutex", "condvar", "svc" or "fichier <path>".
+void kernel_game_activity(char *buf, size_t size) {
+    const char *act = "cpu";
+    const char *path = NULL;
+    if (g_game_thread) {
+        if (g_game_thread->file_path) { act = "fichier"; path = g_game_thread->file_path; }
+        else if (g_game_thread->svc_now) act = "svc";
+        else if (g_game_thread->wait_kind == WAIT_MUTEX) act = "mutex";
+        else if (g_game_thread->wait_kind == WAIT_CONDVAR) act = "condvar";
+        else if (g_game_thread->wait_kind != WAIT_NONE || g_game_thread->wait_since != 0) act = "sleep";
+    }
+    if (path) snprintf(buf, size, "fichier %s", path);
+    else snprintf(buf, size, "%s", act);
+}
+
+// File operation hooks (fs.c): caller is the thread inside the file operation.
+void kernel_file_begin(const char *path, uint32_t op) {
+    KThread *t = t_cur;
+    if (!t) return;
+    t->file_path = path;
+    t->file_op = op;
+    t->file_since = plat_now_ns();
+}
+
+void kernel_file_end(void) {
+    KThread *t = t_cur;
+    if (!t) return;
+    t->file_path = NULL;
+    t->file_op = 0;
+    t->file_since = 0;
 }
 
 static uint32_t svc_arbitrate_lock(uint32_t owner, uint64_t addr, uint32_t tag) {
@@ -1812,12 +1852,14 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             sched_yield();
             break;
         }
+        if (t_cur) t_cur->wait_since = plat_now_ns();  // the thread is sleeping
         for (uint64_t end = plat_now_ns() + (uint64_t)ns, now; !g_rt_unwind && (now = plat_now_ns()) < end;) {
             uint64_t d = end - now < 50000000 ? end - now : 50000000;
             struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)};
             nanosleep(&ts, NULL);
             g_blocked_ns += plat_now_ns() - now;
         }
+        if (t_cur) t_cur->wait_since = 0;
         break;
     }
     case 0x0C: {  // GetThreadPriority(_, handle)

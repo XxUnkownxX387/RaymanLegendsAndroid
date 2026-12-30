@@ -198,7 +198,10 @@ class AudioCaptureTests(unittest.TestCase):
         self.assertIn("align | (32u << 16)", audio)
         self.assertIn("g_wav.rate = (uint32_t)spec->freq", audio)
         self.assertIn("g_wav.channels = (uint32_t)spec->channels", audio)
-        self.assertIn("fwrite(buffer, 1, (size_t)size, g_wav.file)", audio)
+        self.assertIn(
+            "g_wav.bytes += audio_write_all(g_wav.file, (const char *)buffer + (size_t)(skip * 4u), (size_t)size);",
+            audio,
+        )
         self.assertIn("g_wav.max_bytes = (uint64_t)g_wav.rate * 20u * frame", audio)
 
 
@@ -459,18 +462,21 @@ class AudioTapDiagnosticsTests(unittest.TestCase):
         tick = audio[audio.index("static void *renderer_tick("):audio.index("// A voice's parameters")]
         for token in (
             "uint64_t period_ns = r->sample_rate ? (uint64_t)N * 1000000000ull / r->sample_rate : 5000000ull;",
-            "uint64_t next_render = 0;",
+            "AudioPace pace;",
+            "audio_pace_init(&pace, period_ns);",
             "bool primed = false;",
             "if (primed)",
-            "if (!drain.stalled && next_render)",
-            "next_render = mono_ns() + period_ns;",
+            "if (!drain.stalled && pace.next)",
+            "audio_pace_owed(&pace, t)",
+            "audio_pace_resync(&pace, t)",
             'drain_wait(&drain, r->stream, target, period_ns, frame_bytes, &r->quit, "audren");',
             "if (SDL_GetAudioStreamQueued(r->stream) >= target)",
+            "audio_pace_start(&pace, mono_ns());",
+            "audio_pace_advance(&pace);",
         ):
             self.assertIn(token, tick)
         self.assertLess(tick.index("if (!primed) {"), tick.index("primed = true;"))
-        self.assertLess(tick.index("if (!drain.stalled && next_render)"), tick.index("drain_wait(&drain, r->stream, target, period_ns"))
-        self.assertIn("uint64_t next_render = 0;", tick)
+        self.assertLess(tick.index("if (!drain.stalled && pace.next)"), tick.index("drain_wait(&drain, r->stream, target, period_ns"))
         self.assertIn("SDL_PutAudioStreamData(r->stream, out, frame_bytes);", tick)
 
     def test_audio_tap_hooks_cover_opus_mix_and_postmix(self) -> None:
@@ -579,6 +585,112 @@ class AudioTapExportTests(unittest.TestCase):
         self.assertIn('if (line.trim().startsWith("[hitch]")) hitchLines.add(line)', main)
         self.assertIn('writer.write("\\n===== HITCH =====\\n")', main)
         self.assertIn("for (l in hitchLines) writer.write(l + \"\\n\")", main)
+
+
+class GameThreadActivityTests(unittest.TestCase):
+    """Point 3 : le thread jeu est décrit quand le rendu attend "game" > 25 ms."""
+
+    def test_kernel_tracks_wait_and_file_activity(self) -> None:
+        kh = read(REPO_ROOT / "runtime" / "kernel.h")
+        for token in (
+            "uint64_t wait_since;",
+            "const char *file_path;",
+            "void kernel_game_activity(char *buf, size_t size);",
+            "void kernel_file_begin(const char *path, uint32_t op);",
+            "void kernel_file_end(void);",
+        ):
+            self.assertIn(token, kh)
+        kc = read(REPO_ROOT / "runtime" / "kernel.c")
+        for token in (
+            "g_game_thread = t;",
+            "t->wait_since = plat_now_ns();",
+            "t->wait_since = 0;",
+            "void kernel_game_activity(char *buf, size_t size) {",
+            "if (g_game_thread->file_path) { act = \"fichier\"; path = g_game_thread->file_path; }",
+            "void kernel_file_begin(const char *path, uint32_t op) {",
+            "void kernel_file_end(void) {",
+        ):
+            self.assertIn(token, kc)
+
+    def test_file_read_write_report_their_path(self) -> None:
+        fs = read(REPO_ROOT / "runtime" / "services" / "fs.c")
+        self.assertIn("kernel_file_begin(f->path, 1);  // 1: read", fs)
+        self.assertIn("kernel_file_end();", fs)
+        self.assertIn("kernel_file_begin(f->path, 2);  // 2: write", fs)
+        self.assertIn("kernel_file_end();", fs)
+
+    def test_frame_diag_game_wait_logs_the_game_thread_activity(self) -> None:
+        fh = read(REPO_ROOT / "runtime" / "frame_diag.h")
+        self.assertIn("void frame_diag_game_wait(uint64_t wait_ns);", fh)
+        fc = read(REPO_ROOT / "runtime" / "frame_diag.c")
+        for token in (
+            "void frame_diag_game_wait(uint64_t wait_ns) {",
+            "if (wait_ns <= FRAME_DIAG_HITCH_THRESHOLD_NS) return;",
+            "kernel_game_activity(act, sizeof act);",
+            '"[hitch] game wait %.1f ms: the game thread is %s"',
+        ):
+            self.assertIn(token, fc)
+        async_c = read(REPO_ROOT / "runtime" / "nvn" / "vulkan" / "async.c")
+        self.assertIn("frame_diag_game_wait(diag_wait_ns);", async_c)
+
+
+class AudioCaptureStartTests(unittest.TestCase):
+    """Point 2 : les captures commencent au premier échantillon non nul."""
+
+    def test_tap_streams_skip_the_leading_null_samples(self) -> None:
+        tap = read(REPO_ROOT / "runtime" / "audio_tap.c")
+        for token in (
+            "audio_first_nonzero_frame_s16(data, frames)",
+            "audio_first_nonzero_frame_f32(data, frames)",
+            "audio_first_nonzero_frame_f32(pcm_f32, n)",
+            "skip = first;",
+            "audio_write_all(s->file,",
+            "audio_write_all(s->file, (const char *)pcm_f32",
+        ):
+            self.assertIn(token, tap)
+        self.assertIn("if (first < frames) {", tap)
+        self.assertIn("if (first < n) {", tap)
+
+    def test_audio_tap_stop_closes_the_captures(self) -> None:
+        tap = read(REPO_ROOT / "runtime" / "audio_tap.c")
+        for token in (
+            "void audio_tap_stop(void) {",
+            "capture stopped reason=stop",
+            "fflush(s->file) != 0 || ferror(s->file)",
+        ):
+            self.assertIn(token, tap)
+        hdr = read(REPO_ROOT / "runtime" / "audio_tap.h")
+        self.assertIn("void audio_tap_stop(void);", hdr)
+        audio = read(AUDIO)
+        self.assertIn("audio_tap_stop();", audio[audio.index("void audio_stop(void)"):])
+
+    def test_wav_postmix_starts_at_the_first_nonzero_sample(self) -> None:
+        audio = read(AUDIO)
+        self.assertIn("uint32_t first = audio_first_nonzero_frame_f32(buffer, (uint32_t)nsamples);", audio)
+        self.assertIn(
+            "g_wav.bytes += audio_write_all(g_wav.file, (const char *)buffer + (size_t)(skip * 4u), (size_t)size);",
+            audio,
+        )
+
+
+class RotationSurfaceTests(unittest.TestCase):
+    """Point 5 : rotation / resize / background invalident la surface Vulkan."""
+
+    def test_device_invalidates_the_window_surface_on_rotation_resize_background(self) -> None:
+        dev = read(REPO_ROOT / "runtime" / "nvn" / "vulkan" / "device.c")
+        for token in (
+            "static _Atomic bool g_surface_dirty;",
+            "static bool SDLCALL surface_dirty_watch(void *user, SDL_Event *e)",
+            "case SDL_EVENT_WINDOW_RESIZED:",
+            "case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:",
+            "case SDL_EVENT_WINDOW_DISPLAY_CHANGED:",
+            "case SDL_EVENT_DISPLAY_ORIENTATION:",
+            "SDL_AddEventWatch(surface_dirty_watch, NULL);",
+            "static _Atomic bool surface_lost;",
+            "window surface invalidated (rotation/resize/background): made again",
+            "if (atomic_load_explicit(&g_surface_dirty, memory_order_acquire))",
+        ):
+            self.assertIn(token, dev)
 
 
 if __name__ == "__main__":

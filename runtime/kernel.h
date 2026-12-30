@@ -46,6 +46,11 @@ struct KThread {
     // the svc in progress (LARECOMP_WATCHDOG, kernel.c): number + 1 (0: none), since when, its arguments and caller
     volatile uint32_t svc_now;
     volatile uint64_t svc_since, svc_args[4], svc_lr;
+    // game-thread activity (kernel_game_activity / the frame_diag game wait): what the thread is doing
+    uint64_t wait_since;   // monotonic ns when the thread started blocking (block_current / SleepThread), 0 if running
+    const char *file_path; // path of the file operation in progress (0: none)
+    uint64_t file_since;   // monotonic ns when the file operation started (0: none)
+    uint32_t file_op;     // 0: none, 1: read, 2: write
 #ifdef __ANDROID__
     void *dcache;          // dispatch.c: this thread's guest -> host function cache (TLS is slow in a dlopened library)
     bool core0_held;       // kernel.c: this thread has its core's turn (core lock_core: the others of that core wait)
@@ -81,4 +86,10 @@ uint32_t kernel_new_handle(KObject *o);
 void kernel_signal(KObject *o);  // caller holds g_klock
 KEvent *kernel_create_event_pair(uint32_t *writable, uint32_t *readable);
 KThread *kernel_current_thread(void);
+// Game-thread activity (kernel_game_activity): describe the main (game) thread's current
+// activity: "cpu", "sleep", "mutex", "condvar", "svc" or "fichier <path>".
+void kernel_game_activity(char *buf, size_t size);
+// File operation hooks (fs.c): caller is the thread inside the file operation.
+void kernel_file_begin(const char *path, uint32_t op);
+void kernel_file_end(void);
 uint64_t kernel_heap_size(void);  // bytes from HEAP_BASE set by SetHeapSize
