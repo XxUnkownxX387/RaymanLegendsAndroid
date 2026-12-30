@@ -1,9 +1,12 @@
-// See audio_tap.h. Three stages are observed without changing the audio path:
+// See audio_tap.h. Stages are observed without changing the audio path:
 //   1. Opus DecodeInterleaved output (s16 interleaved, per decoder);
-//   2. audren render_frame output right before SDL_PutAudioStreamData (f32 stereo);
-//   3. SDL postmix buffer (f32 device channels, including any SDL zero-fill).
+//   2. audren render_frame voices after decode/filter (f32 mono, per voice/channel);
+//   3. audren render_frame output right before SDL_PutAudioStreamData (f32 stereo);
+//   4. SDL postmix buffer (f32 device channels, including any SDL zero-fill).
 // Every stream has a bounded zero-run analyzer: runs of all-zero frames >= 50, exact 480-frame runs,
 // start alignment modulo 480 (0 / 240 / other) and starts 1920 frames (40 ms at 48 kHz) apart.
+// Per-voice lines and sidecars are bounded (8 streams, 20 s each, line budgets including a separate
+// starvation budget).
 #include "audio_tap.h"
 #include "rt.h"
 
@@ -16,6 +19,9 @@
 #define AUDIO_TAP_MAX_OPUS 8
 #define AUDIO_TAP_CAPTURE_OPUS 4
 #define AUDIO_TAP_MAX_DECODERS 32
+#define AUDIO_TAP_MAX_VOICES 8
+#define AUDIO_TAP_VOICE_LOG_LIMIT 4096u
+#define AUDIO_TAP_VOICE_STARVE_LIMIT 512u
 #define AUDIO_TAP_CAP_SECONDS 20ull
 #define AUDIO_TAP_PATH_MAX 640
 
@@ -62,6 +68,22 @@ typedef struct {
     uint32_t channels;
 } TapDecoder;
 
+typedef struct {
+    bool used;
+    uint32_t voice, channel;
+    uint32_t rate;
+    char filebase[64];
+    char path[AUDIO_TAP_PATH_MAX];
+    FILE *file;
+    bool capture_failed, capture_full;
+    uint64_t frames, zero_frames, max_zero_run, cur_zero_run;
+    uint64_t written, max_bytes;
+} TapVoiceStream;
+
+static TapVoiceStream g_voices[AUDIO_TAP_MAX_VOICES];
+static int g_nvoices;
+static _Atomic uint32_t g_voice_logs, g_voice_log_suppressed;
+static _Atomic uint32_t g_voice_starve_logs, g_voice_starve_suppressed;
 static TapStream g_opus[AUDIO_TAP_MAX_OPUS];
 static int g_nopus;
 static TapStream g_mix;
@@ -274,6 +296,116 @@ void audio_tap_opus(uint64_t decoder, const void *pcm_s16, uint32_t frames, uint
         tap_stream_append_locked(s, pcm_s16, frames);
     }
     pthread_mutex_unlock(&g_lock);
+}
+
+static void voice_capture_open(TapVoiceStream *s) {
+    if (s->file || s->capture_failed || !s->rate) return;
+    const char *dir = getenv("LARECOMP_AUDIO_TAPS_DIR");
+    if (!dir || !*dir) return;
+    snprintf(s->path, sizeof s->path, "%s/%s.f32le", dir, s->filebase);
+    FILE *f = fopen(s->path, "wb");
+    if (!f) {
+        s->capture_failed = true;
+        LOG("[audio-tap] cannot create %s\n", s->path);
+        return;
+    }
+    s->file = f;
+    LOG("[audio-tap] capture stage=voice voice=%u ch=%u path=%s spec=%uHz/1ch/f32le max=%llu bytes (20s)\n",
+        s->voice, s->channel, s->path, s->rate, (unsigned long long)s->max_bytes);
+    fflush(f);
+}
+
+// Capture one voice channel's post-decode/resample/filter output (mono f32) to a bounded sidecar.
+// At most AUDIO_TAP_MAX_VOICES streams and 20 s each.
+void audio_tap_voice_capture(uint32_t voice, uint32_t channel, const void *pcm_f32, uint32_t frames, uint32_t rate) {
+    if (!audio_tap_on() || !pcm_f32 || !frames || !rate) return;
+    pthread_mutex_lock(&g_lock);
+    TapVoiceStream *s = NULL;
+    for (int i = 0; i < g_nvoices; i++)
+        if (g_voices[i].used && g_voices[i].voice == voice && g_voices[i].channel == channel) {
+            s = &g_voices[i];
+            break;
+        }
+    if (!s && g_nvoices < AUDIO_TAP_MAX_VOICES) {
+        s = &g_voices[g_nvoices];
+        memset(s, 0, sizeof *s);
+        s->used = true;
+        s->voice = voice;
+        s->channel = channel;
+        s->rate = rate;
+        snprintf(s->filebase, sizeof s->filebase, "raylegends-audio-voice-%u-%u", voice, channel);
+        s->max_bytes = (uint64_t)rate * 4ull * AUDIO_TAP_CAP_SECONDS;
+        g_nvoices++;
+    }
+    if (s) {
+        const float *q = pcm_f32;
+        uint32_t n = frames;
+        s->frames += n;
+        for (uint32_t i = 0; i < n; i++) {
+            if (q[i] == 0.0f) {
+                s->zero_frames++;
+                if (++s->cur_zero_run > s->max_zero_run) s->max_zero_run = s->cur_zero_run;
+            } else {
+                s->cur_zero_run = 0;
+            }
+        }
+        voice_capture_open(s);
+        if (s->file && s->written < s->max_bytes) {
+            uint64_t want = (uint64_t)n * 4ull;
+            uint64_t remaining = s->max_bytes - s->written;
+            if (want > remaining) want = remaining - remaining % 4ull;
+            if (want) {
+                s->written += fwrite(pcm_f32, 1, (size_t)want, s->file);
+            }
+            if (s->written >= s->max_bytes) {
+                fclose(s->file);
+                s->file = NULL;
+                s->capture_full = true;
+                LOG("[audio-tap] capture finished reason=20s stage=voice voice=%u ch=%u bytes=%llu spec=%uHz/1ch/f32le\n",
+                    s->voice, s->channel, (unsigned long long)s->written, s->rate);
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+// One bounded per-frame line for a voice: wavebuffer state, position/size, consumed/released buffers,
+// starvation, resampling ratio and RequestUpdate events. Per-frame lines are capped; starvation lines
+// keep a separate bounded budget so late faults remain visible in the exported journal.
+void audio_tap_voice_log(const AudioTapVoiceInfo *v) {
+    if (!audio_tap_on() || !v) return;
+    bool starve = v->starved != 0;
+    uint32_t n = atomic_fetch_add_explicit(&g_voice_logs, 1u, memory_order_relaxed);
+    bool log = n < AUDIO_TAP_VOICE_LOG_LIMIT;
+    uint32_t sn = 0;
+    if (!log && starve) {
+        sn = atomic_fetch_add_explicit(&g_voice_starve_logs, 1u, memory_order_relaxed);
+        log = sn < AUDIO_TAP_VOICE_STARVE_LIMIT;
+    }
+    if (!log) {
+        if (starve) {
+            if (atomic_fetch_add_explicit(&g_voice_starve_suppressed, 1u, memory_order_relaxed) == 0)
+                LOG("[audio-tap] voice=... further starvation frames suppressed (limit=%u)\n",
+                    AUDIO_TAP_VOICE_STARVE_LIMIT);
+        } else if (atomic_fetch_add_explicit(&g_voice_log_suppressed, 1u, memory_order_relaxed) == 0) {
+            LOG("[audio-tap] voice=... per-frame logs suppressed after %u lines (limit=%u)\n",
+                (unsigned)AUDIO_TAP_VOICE_LOG_LIMIT, (unsigned)AUDIO_TAP_VOICE_LOG_LIMIT);
+        }
+        return;
+    }
+    char line[512];
+    snprintf(line, sizeof line,
+             "[audio-tap] voice=%u fr=%llu ch=%u fmt=%u rate=%u/%u pitch=%.3f ratio=%.3f "
+             "wb=%u/%u valid=%x sent=%x addr=%llx size=%llu [%u,%u) loop=%u/%d eos=%u "
+             "off=%u played=%llu consumed=%u freed=%u frac=%.3f got=%u/%u starve=%u "
+             "ru=%u new=%u flush=%u st=%u drop=%u%s",
+             v->voice, (unsigned long long)v->frame, v->channels, v->fmt, v->rate, v->render_rate,
+             (double)v->pitch, (double)v->ratio, v->wb_index, v->wb_count, v->wb_valid, v->wb_sent,
+             (unsigned long long)v->wb_addr, (unsigned long long)v->wb_size, v->wb_start, v->wb_end,
+             v->loop, v->loop_count, v->eos, v->offset, (unsigned long long)v->played, v->consumed, v->freed,
+             (double)v->fraction, v->got, v->need, v->starved, v->updates, v->new_count, v->flush_count,
+             v->play_state, v->drop, (n >= AUDIO_TAP_VOICE_LOG_LIMIT) ? " tail=starve" : "");
+    LOG("%s\n", line);
 }
 
 void audio_tap_mix(const void *pcm_f32, uint32_t frames, uint32_t rate, uint32_t channels) {

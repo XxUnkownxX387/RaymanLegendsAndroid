@@ -30,6 +30,15 @@
 #include "device_compat.h"
 #include "../output_scale.h"
 #include "../renderer.h"
+#include "../../frame_diag.h"
+
+#ifdef __ANDROID__
+static void diag_lock_wait_dev(pthread_mutex_t *m) {
+    uint64_t t0 = plat_now_ns();
+    pthread_mutex_lock(m);
+    frame_diag_wait(FRAME_DIAG_WAIT_MUTEX, plat_now_ns() - t0);
+}
+#endif
 
 static size_t g_pcache_loaded_bytes;  // (the pipeline cache file read at start: the autosave's first size to grow from)
 
@@ -1725,7 +1734,9 @@ static bool frame_begin_timed(const float clear[4], uint64_t render_start) {
     WdMark wd_mark = vk_wd_enter(WD_R_ACQUIRE, 0);  // (freeze watchdog)
     if (render_start) s->acquire = plat_now_ns();
 #endif
+    uint64_t diag_acq_t0 = plat_now_ns();
     VkResult r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, acquire_ns, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image);
+    frame_diag_wait(FRAME_DIAG_WAIT_ACQUIRE, plat_now_ns() - diag_acq_t0);
 #ifdef __ANDROID__
     if (render_start) s->acquired = plat_now_ns();
     vk_wd_leave(wd_mark);
@@ -1742,7 +1753,9 @@ static bool frame_begin_timed(const float clear[4], uint64_t render_start) {
         s->render = 0;  // A retry would combine multiple acquires with swapchain reconstruction.
         wd_mark = vk_wd_enter(WD_R_ACQUIRE, 1);
 #endif
+        diag_acq_t0 = plat_now_ns();
         r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, acquire_ns, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image);
+        frame_diag_wait(FRAME_DIAG_WAIT_ACQUIRE, plat_now_ns() - diag_acq_t0);
 #ifdef __ANDROID__
         vk_wd_leave(wd_mark);
 #endif
@@ -1916,14 +1929,19 @@ static struct {
 static uint64_t g_present_late;  // the next vk_frame_end's frame goes to it, this long after the game's
 static uint64_t last_present_seq;
 
-void vk_queue_lock(bool lock) { lock ? pthread_mutex_lock(&late.m) : pthread_mutex_unlock(&late.m); }
+void vk_queue_lock(bool lock) {
+    if (lock) diag_lock_wait_dev(&late.m);
+    else pthread_mutex_unlock(&late.m);
+}
 
 static void late_present(void) {  // (with late.m)
     VkPresentTimeGOOGLE when = {.presentID = ++present_id};
     VkPresentTimesInfoGOOGLE times = {.sType = VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, .swapchainCount = 1, .pTimes = &when};
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .pNext = display_timing ? &times : NULL, .waitSemaphoreCount = 1,
                            .pWaitSemaphores = &done_sem[late.img], .swapchainCount = 1, .pSwapchains = &g_vk.swapchain, .pImageIndices = &late.img};
+    uint64_t diag_present_t0 = plat_now_ns();
     late.r = vkQueuePresentKHR(g_vk.queue, &pi);
+    frame_diag_wait(FRAME_DIAG_WAIT_PRESENT, plat_now_ns() - diag_present_t0);
     late.on = false;
 }
 
@@ -1937,6 +1955,7 @@ static void *late_main(void *arg) {
         uint64_t n = late.n, seq = late.seq, hold = late.hold, given = late.given;
         bool mine = true, done = false;
         pthread_mutex_unlock(&late.m);
+        uint64_t diag_present_t0 = plat_now_ns();
         while (mine && !(done = vk_seq_wait_helper(seq))) {
             plat_sleep_until_ns(plat_now_ns() + 1000000);  // (a lost device answers at once)
             pthread_mutex_lock(&late.m);
@@ -1949,6 +1968,7 @@ static void *late_main(void *arg) {
             uint64_t due = plat_now_ns() + hold, last = given + 2 * hold - 2000000;
             plat_sleep_until_ns(hold > 1000000 && last < due ? last : due);
         }
+        frame_diag_wait(FRAME_DIAG_WAIT_PRESENT, plat_now_ns() - diag_present_t0);
         pthread_mutex_lock(&late.m);
         if (late.on && late.n == n) late_present();
     }
@@ -1958,7 +1978,7 @@ static void *late_main(void *arg) {
 // (render thread) the generated frame still waiting, now: before the swapchain or present_asked is used again
 static void late_flush(void) {
     if (!late.started) return;
-    pthread_mutex_lock(&late.m);
+    diag_lock_wait_dev(&late.m);
     if (late.on) late.early++, late_present();
     VkResult r = late.r;
     late.r = VK_SUCCESS;
@@ -1974,7 +1994,7 @@ static bool late_give(uint32_t img, uint64_t hold) {
         pthread_detach(th);
         late.started = true;
     }
-    pthread_mutex_lock(&late.m);
+    diag_lock_wait_dev(&late.m);
     late.img = img, late.hold = hold, late.seq = last_present_seq, late.given = plat_now_ns(), late.n++, late.on = true;
     if (late.n % 1800 == 0) LOG("[s2nfg] of the last 1800 generated frames, %llu had no time left before the game's next\n", (unsigned long long)late.early), late.early = 0;
     pthread_cond_signal(&late.cv);
@@ -2043,7 +2063,11 @@ void vk_frame_end(const char *shot_path) {
     if (display_timing) pi.pNext = &times;
     if (g_present_at) {
         if (display_timing) when.desiredPresentTime = g_present_at;
-        else if (g_present_at > plat_now_ns()) plat_sleep_until_ns(g_present_at);
+        else if (g_present_at > plat_now_ns()) {
+            uint64_t diag_sleep_t0 = plat_now_ns();
+            plat_sleep_until_ns(g_present_at);
+            frame_diag_wait(FRAME_DIAG_WAIT_PRESENT, plat_now_ns() - diag_sleep_t0);
+        }
         g_present_at = 0;
     }
     uint64_t queued = plat_now_ns();
@@ -2052,7 +2076,9 @@ void vk_frame_end(const char *shot_path) {
     WdMark wd_mark = vk_wd_enter(WD_R_QUEUE_PRESENT, present_id);  // (freeze watchdog)
 #endif
     vk_queue_lock(true);
+    uint64_t diag_present_t0 = plat_now_ns();
     VkResult r = vkQueuePresentKHR(g_vk.queue, &pi);
+    frame_diag_wait(FRAME_DIAG_WAIT_PRESENT, plat_now_ns() - diag_present_t0);
     vk_queue_lock(false);
 #ifdef __ANDROID__
     if (s) {

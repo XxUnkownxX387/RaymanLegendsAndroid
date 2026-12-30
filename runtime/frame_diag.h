@@ -4,16 +4,28 @@
 #pragma once
 #include <stdint.h>
 
+typedef enum {
+    FRAME_DIAG_WAIT_FENCE = 0,
+    FRAME_DIAG_WAIT_PRESENT,
+    FRAME_DIAG_WAIT_ACQUIRE,
+    FRAME_DIAG_WAIT_MUTEX,
+    FRAME_DIAG_WAIT_GAME,
+    FRAME_DIAG_WAIT_PACE,
+    FRAME_DIAG_WAIT_COUNT
+} FrameDiagWait;
+
 typedef struct {
     uint64_t file_ns;
     uint64_t shader_build_ns;
     uint64_t shader_wait_ns;
     uint64_t texture_decode_ns;
     uint64_t texture_upload_ns;
+    uint64_t wait_ns[FRAME_DIAG_WAIT_COUNT];
     uint32_t file_ops;
     uint32_t shader_builds;
     uint32_t shader_waits;
     uint32_t texture_ops;
+    uint32_t wait_n[FRAME_DIAG_WAIT_COUNT];
 } FrameDiagCounters;
 
 void frame_diag_file(uint64_t ns);
@@ -21,6 +33,8 @@ void frame_diag_shader_build(uint64_t ns);
 void frame_diag_shader_wait(uint64_t ns);
 void frame_diag_texture_decode(uint64_t ns);
 void frame_diag_texture_upload(uint64_t ns);
+// Bounded wait accounting for render-thread and presentation stalls (ns and count).
+void frame_diag_wait(FrameDiagWait kind, uint64_t ns);
 FrameDiagCounters frame_diag_take(void);
 
 // One bounded [hitch] line when period_ns > 25 ms. Times are host monotonic ns.

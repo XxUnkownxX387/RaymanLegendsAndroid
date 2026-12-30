@@ -72,6 +72,12 @@ typedef VkSpan CbwinSpan;
 #include "../../settings.h"
 #include "../../paths.h"
 
+static void diag_mutex_lock_exec(pthread_mutex_t *m) {
+    uint64_t t0 = plat_now_ns();
+    pthread_mutex_lock(m);
+    frame_diag_wait(FRAME_DIAG_WAIT_MUTEX, plat_now_ns() - t0);
+}
+
 // LARECOMP_AB (vk_ab, below): AB() costs no call while it is not set - it is asked per constant buffer and per pass
 static int ab_n = -1;  // (LARECOMP_AB's frame count; 0: no A/B)
 int vk_ab(const char *what);
@@ -400,10 +406,12 @@ void vk_wait_seq(uint64_t seq) {
                               .pValues = &seq};
     uint64_t t0 = SDL_GetTicksNS();
     bool already_done = seq_thread_on() && atomic_load(&done_cached) >= seq;
+    uint64_t diag_wait_t0 = already_done ? 0 : plat_now_ns();
     VkResult r = already_done ? VK_SUCCESS  // (finished already: no driver call)
                  : seq_thread_on() && seq_fences_on ? (seq_wait_done(seq) ? VK_SUCCESS  // (the waiter thread's word)
                                                        : seq_thread_broken ? VK_ERROR_DEVICE_LOST : VK_TIMEOUT)
                  : vkWaitSemaphores(g_vk.dev, &wi, 10ull * 1000000000ull);
+    if (!already_done) frame_diag_wait(FRAME_DIAG_WAIT_FENCE, plat_now_ns() - diag_wait_t0);
 #ifdef __ANDROID__
     vk_wd_leave(wd_mark);
 #endif
@@ -575,8 +583,10 @@ double vk_frame_gpu_ms(void) {
 
 void vk_pace_frame(void) {
     {   // (write-backs of passes the GPU has finished since: the game may read them this frame)
+        uint64_t diag_pace_t0 = plat_now_ns();
         uint64_t v = 0;
         if ((v = vk_completed_seq())) wb_apply(v);
+        frame_diag_wait(FRAME_DIAG_WAIT_PACE, plat_now_ns() - diag_pace_t0);
     }
     if (pace_on < 0) { const char *e = getenv("LARECOMP_PACE"); pace_on = !e || atoi(e) != 0; }
     static uint64_t last, last_wait;
@@ -951,7 +961,7 @@ static void cq_resolve(int i) {  // (cq_lock held) submission slot i is done: it
 
 static void cq_resolve_done(uint64_t done) {  // every slot whose submission is done
     wb_apply(done);
-    pthread_mutex_lock(&cq_lock);
+    diag_mutex_lock_exec(&cq_lock);
 #ifdef __ANDROID__
     for (;;) {  // oldest first
         int best = -1;
@@ -1044,7 +1054,7 @@ VkCommandBuffer vk_cmd(void) {
                                             .queryCount = CQ_QUERIES};
                 if (vkCreateQueryPool(g_vk.dev, &qi, NULL, &q->pool) != VK_SUCCESS) q->pool = VK_NULL_HANDLE;
             }
-            pthread_mutex_lock(&cq_lock);
+            diag_mutex_lock_exec(&cq_lock);
             q->n = 0;  // (resolved when the slot was freed: sub())
             q->seq = s->seq;
             pthread_mutex_unlock(&cq_lock);
@@ -1239,7 +1249,7 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
 #ifdef __ANDROID__
     if (vk_counter_mode() == 2 && cq[cur_sub].pool) {  // the submission's end (cq_resolve: the idle between submissions)
         vkCmdWriteTimestamp2(s->main, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, cq[cur_sub].pool, CQ_MAX + 1);
-        pthread_mutex_lock(&cq_lock);
+        diag_mutex_lock_exec(&cq_lock);
         cq[cur_sub].ts = true;
         cq[cur_sub].presentation = wait != VK_NULL_HANDLE || signal != VK_NULL_HANDLE;
         pthread_mutex_unlock(&cq_lock);
@@ -1296,7 +1306,7 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
         VK_CHECK(sr);
         PROF_ADD(prof_submit);
     }
-    pthread_mutex_lock(&seq_lock);
+    diag_mutex_lock_exec(&seq_lock);
     submit_seq++;
     seq_submitted(submit_seq);
 #ifdef __ANDROID__
@@ -1345,7 +1355,7 @@ void renderer_flush(void) {
 }
 
 void renderer_sync(void) {
-    pthread_mutex_lock(&seq_lock);
+    diag_mutex_lock_exec(&seq_lock);
     uint64_t s = submit_seq;
     pthread_mutex_unlock(&seq_lock);
     wait_why = "QueueFinish / sync all";
@@ -1353,7 +1363,7 @@ void renderer_sync(void) {
 }
 
 uint64_t renderer_fence_seq(void) {
-    pthread_mutex_lock(&seq_lock);
+    diag_mutex_lock_exec(&seq_lock);
     uint64_t q = submit_seq + (subs[cur_sub].main_begun || subs[cur_sub].upload_begun ? 1 : 0);
 #ifdef __ANDROID__
     static int fence_present = -1;
@@ -1371,7 +1381,7 @@ uint64_t renderer_fence_seq(void) {
 
 void renderer_wait_seq(uint64_t seq) {
     if (!seq) return;
-    pthread_mutex_lock(&seq_lock);
+    diag_mutex_lock_exec(&seq_lock);
     uint64_t s = submit_seq;
     pthread_mutex_unlock(&seq_lock);
     wait_why = seq > s ? "SyncWait (fence not submitted yet)" : "SyncWait";
@@ -8743,7 +8753,7 @@ void vk_exec_reset(void) {
     pthread_mutex_lock(&wb_lock);
     for (int i = 0; i < WB_SLOTS; i++) wb_ent[i].busy = false;
     pthread_mutex_unlock(&wb_lock);
-    pthread_mutex_lock(&cq_lock);
+    diag_mutex_lock_exec(&cq_lock);
     for (int i = 0; i < SUBS; i++) { cq[i].n = 0; cq[i].ts = false; }
     pthread_mutex_unlock(&cq_lock);
     for (int i = 0; i < VC_TAB; i++)  // (the vertex cache: copies of the old pages)
@@ -12411,7 +12421,7 @@ static void exec_list(uint64_t handle, int depth) {
             if (mode == 2 && type == 0 && !frozen) {  // (type 0: timestamp)
                 VkCommandBuffer cb = vk_cmd();  // (first: may begin the buffer, which resets the slot's queries)
                 CounterQ *q = &cq[cur_sub];
-                pthread_mutex_lock(&cq_lock);
+                diag_mutex_lock_exec(&cq_lock);
                 if (q->pool && q->n < CQ_MAX) {
                     vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, q->pool, q->n);
 #ifdef __ANDROID__

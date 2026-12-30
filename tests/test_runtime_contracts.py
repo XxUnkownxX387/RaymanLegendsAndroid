@@ -422,6 +422,9 @@ class AudioTapDiagnosticsTests(unittest.TestCase):
         self.assertIn("#define AUDIO_TAP_MAX_OPUS 8", tap)
         self.assertIn("#define AUDIO_TAP_CAPTURE_OPUS 4", tap)
         self.assertIn("#define AUDIO_TAP_MAX_DECODERS 32", tap)
+        self.assertIn("#define AUDIO_TAP_MAX_VOICES 8", tap)
+        self.assertIn("#define AUDIO_TAP_VOICE_LOG_LIMIT 4096u", tap)
+        self.assertIn("#define AUDIO_TAP_VOICE_STARVE_LIMIT 512u", tap)
         self.assertIn("#define AUDIO_TAP_CAP_SECONDS 20ull", tap)
         self.assertIn("LARECOMP_AUDIO_TAPS", tap)
         self.assertIn("LARECOMP_AUDIO_TAPS_DIR", tap)
@@ -429,6 +432,46 @@ class AudioTapDiagnosticsTests(unittest.TestCase):
         self.assertIn("runs480", tap)
         self.assertIn("periodic1920", tap)
         self.assertIn("align240", tap)
+        self.assertIn("raylegends-audio-voice-%u-%u", tap)
+        self.assertIn("(uint64_t)rate * 4ull * AUDIO_TAP_CAP_SECONDS", tap)
+        self.assertIn("[audio-tap] voice=%u", tap)
+        self.assertIn("further starvation frames suppressed", tap)
+        self.assertIn("per-frame logs suppressed", tap)
+        header = read(REPO_ROOT / "runtime" / "audio_tap.h")
+        self.assertIn("typedef struct {", header)
+        self.assertIn("} AudioTapVoiceInfo;", header)
+        self.assertIn("void audio_tap_voice_capture(", header)
+        self.assertIn("void audio_tap_voice_log(const AudioTapVoiceInfo *v);", header)
+
+    def test_audio_voice_hooks_and_smooth_render_cadence(self) -> None:
+        audio = read(AUDIO)
+        render = audio[audio.index("static void render_frame("):audio.index("// Waiting for the device's stream")]
+        self.assertIn("bool tap_voice = audio_tap_on();", render)
+        self.assertIn("audio_tap_voice_capture(vi, (uint32_t)c, smp, N, r->sample_rate);", render)
+        self.assertIn("audio_tap_voice_log(&diag_voice);", render)
+        self.assertIn("if (!play || v->wb_count == 0 || v->drop) continue;", render)
+        self.assertLess(render.index("if (!play || v->wb_count == 0 || v->drop) continue;"), render.index("audio_tap_voice_log(&diag_voice);"))
+        self.assertLess(render.index("audio_tap_voice_capture("), render.index("static int solo = -2;"))
+        self.assertIn("uint32_t diag_updates, diag_new, diag_flush_req;", audio)
+        self.assertIn("v->diag_updates++;", audio)
+        self.assertIn("v->diag_new++;", audio)
+        self.assertIn("v->diag_flush_req += p[345 + s];", audio)
+        tick = audio[audio.index("static void *renderer_tick("):audio.index("// A voice's parameters")]
+        for token in (
+            "uint64_t period_ns = r->sample_rate ? (uint64_t)N * 1000000000ull / r->sample_rate : 5000000ull;",
+            "uint64_t next_render = 0;",
+            "bool primed = false;",
+            "if (primed)",
+            "if (!drain.stalled && next_render)",
+            "next_render = mono_ns() + period_ns;",
+            'drain_wait(&drain, r->stream, target, period_ns, frame_bytes, &r->quit, "audren");',
+            "if (SDL_GetAudioStreamQueued(r->stream) >= target)",
+        ):
+            self.assertIn(token, tick)
+        self.assertLess(tick.index("if (!primed) {"), tick.index("primed = true;"))
+        self.assertLess(tick.index("if (!drain.stalled && next_render)"), tick.index("drain_wait(&drain, r->stream, target, period_ns"))
+        self.assertIn("uint64_t next_render = 0;", tick)
+        self.assertIn("SDL_PutAudioStreamData(r->stream, out, frame_bytes);", tick)
 
     def test_audio_tap_hooks_cover_opus_mix_and_postmix(self) -> None:
         opus = read(REPO_ROOT / "runtime" / "hle" / "opus.c")
@@ -478,6 +521,43 @@ class FrameDiagTests(unittest.TestCase):
         dev = read(REPO_ROOT / "runtime" / "nvn" / "vulkan" / "device.c")
         self.assertIn("uint64_t vk_display_vsync_ns(void)", dev)
         self.assertIn("__atomic_load_n(&vs_period, __ATOMIC_RELAXED)", dev)
+
+    def test_frame_diag_wait_counters_and_render_cpu_suffix(self) -> None:
+        header = read(REPO_ROOT / "runtime" / "frame_diag.h")
+        for name in (
+            "FRAME_DIAG_WAIT_FENCE",
+            "FRAME_DIAG_WAIT_PRESENT",
+            "FRAME_DIAG_WAIT_ACQUIRE",
+            "FRAME_DIAG_WAIT_MUTEX",
+            "FRAME_DIAG_WAIT_GAME",
+            "FRAME_DIAG_WAIT_PACE",
+            "FRAME_DIAG_WAIT_COUNT",
+        ):
+            self.assertIn(name, header)
+        self.assertIn("uint64_t wait_ns[FRAME_DIAG_WAIT_COUNT];", header)
+        self.assertIn("uint32_t wait_n[FRAME_DIAG_WAIT_COUNT];", header)
+        self.assertIn("void frame_diag_wait(FrameDiagWait kind, uint64_t ns);", header)
+        diag = read(REPO_ROOT / "runtime" / "frame_diag.c")
+        self.assertIn("void frame_diag_wait(FrameDiagWait kind, uint64_t ns)", diag)
+        self.assertIn("atomic_exchange_explicit(&g_wait_ns[i], 0, memory_order_relaxed)", diag)
+        self.assertIn("atomic_exchange_explicit(&g_wait_n[i], 0, memory_order_relaxed)", diag)
+        self.assertIn('strcmp(cause, "render-cpu") == 0 && blocked_ns >= 2000000ull', diag)
+        self.assertIn('" wait[fence=%.1f(%u) present=%.1f(%u) acq=%.1f(%u) mutex=%.1f(%u) game=%.1f(%u) pace=%.1f(%u)]"', diag)
+        self.assertIn("cause, wait_suffix);", diag)
+        ex = read(REPO_ROOT / "runtime" / "nvn" / "vulkan" / "exec.c")
+        self.assertIn("frame_diag_wait(FRAME_DIAG_WAIT_FENCE", ex)
+        self.assertIn("frame_diag_wait(FRAME_DIAG_WAIT_PACE", ex)
+        self.assertIn("frame_diag_wait(FRAME_DIAG_WAIT_MUTEX", ex)
+        self.assertGreaterEqual(ex.count("diag_mutex_lock_exec(&seq_lock);"), 3)
+        self.assertGreaterEqual(ex.count("diag_mutex_lock_exec(&cq_lock);"), 3)
+        dev = read(REPO_ROOT / "runtime" / "nvn" / "vulkan" / "device.c")
+        self.assertIn('#include "../../frame_diag.h"', dev)
+        self.assertGreaterEqual(dev.count("frame_diag_wait(FRAME_DIAG_WAIT_ACQUIRE"), 2)
+        self.assertGreaterEqual(dev.count("frame_diag_wait(FRAME_DIAG_WAIT_PRESENT"), 4)
+        self.assertIn("frame_diag_wait(FRAME_DIAG_WAIT_MUTEX", dev)
+        async_c = read(REPO_ROOT / "runtime" / "nvn" / "vulkan" / "async.c")
+        self.assertIn('#include "../../frame_diag.h"', async_c)
+        self.assertGreaterEqual(async_c.count("frame_diag_wait(FRAME_DIAG_WAIT_GAME"), 4)
 
 
 class AudioTapExportTests(unittest.TestCase):

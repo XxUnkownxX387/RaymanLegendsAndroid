@@ -290,6 +290,26 @@ nouveau stub ; aucun allocateur ni `free` n'est modifié.
 - Prochaine étape sur appareil : comparer les trois taps pour identifier l'étape qui
   introduit les blocs de zéros de 480 trames, puis corriger à partir de cette preuve.
 
+### Diagnostic voix audren et correction du rythme de rendu (`runtime/services/audio.c`)
+
+- Analyse réelle du mix 1.2 : 277 blocs nuls ≥ 200 trames après le début (265 de 480 trames),
+  ~23,7 % de silence, débuts alignés sur 240, source Opus qui n'avance pas pendant les trous
+  → famine des wavebuffers (`!cs->valid[idx]`) et non cause Opus/SDL (taps Opus propres,
+  underflows SDL/AAudio faibles, postmix décalé par la file SDL).
+- Instrumentation voix par trame (préfixe `[audio-tap]`) : compteurs `diag_updates`,
+  `diag_new`, `diag_flush_req` dans `Voice`/`update_voice` ; ligne bornée `[audio-tap] voice=...`
+  (wavebuffer index/valid/sent/adresse/taille/plage, offset/played/consumed/freed/fraction,
+  got/need, famine, ratio/pitch, événements RequestUpdate), seulement pour les voix
+  effectivement rendues (`play == 1`, `play_state == 0`). Budget 4096 lignes par trame et
+  budget séparé 512 lignes de famine, suppressions journalisées.
+- Captures sidecar voix mono f32le `raylegends-audio-voice-<voice>-<ch>.f32le` après
+  décodage/filtres, limitées à 8 flux et 20 s chacun.
+- Correction de cadence dans `renderer_tick` : préremplissage de la file jusqu'à la cible
+  existante (`target`, inchangée), puis une seule trame de `sample_count` (240) par période
+  `period_ns` (~5 ms) avec `next_render`/`primed`, au lieu de rendre en rafale dès que la file
+  repasse sous la cible (4 trames de 240 toutes les ~20 ms). En mode `drain.stalled`,
+  `drain_wait` continue d'assurer seul le rythme ; pas de rattrapage en rafale.
+
 ### Instrumentation des saccades (`runtime/frame_diag.c`, `runtime/frame_diag.h`)
 
 - Compteurs par image toujours actifs (atomiques, remis à zéro par `frame_diag_take()` à
@@ -304,6 +324,15 @@ nouveau stub ; aucun allocateur ni `free` n'est modifié.
 - Ligne `[hitch]` fixe ≤ 512 octets pour chaque image > 25 ms, y compris les images
   > 100 ms avant le retour anticipé de `vk_pace_frame` ; plafond 512 lignes puis une ligne
   de suppression. Aucune optimisation des saccades sans ces mesures préalables.
+- Attentes instrumentées par `frame_diag_wait(FrameDiagWait, ns)` et compteurs
+  `wait_ns[]`/`wait_n[]` remis à zéro par `frame_diag_take()` : `FENCE` (`vk_wait_seq`),
+  `PRESENT` (`vkQueuePresentKHR`, `late.*`, sommeil de présentation), `ACQUIRE`
+  (`vkAcquireNextImageKHR`), `MUTEX` (`seq_lock`/`cq_lock` et verrou `late.m`),
+  `GAME` (attentes de file async : `q_more`, `q_less`, `vk_async_wait_id`,
+  `vk_async_drain`), `PACE` (lecture de progression GPU dans `vk_pace_frame`).
+- Suffixe ` wait[fence=... present=... acq=... mutex=... game=... pace=...]` (ms + nombre)
+  ajouté à la ligne `[hitch]` uniquement quand `cause == "render-cpu"` et
+  `blocked >= 2 ms`.
 
 ### Application et tests
 
@@ -311,10 +340,10 @@ nouveau stub ; aucun allocateur ni `free` n'est modifié.
   `LARECOMP_AUDIO_TAPS=1` + `LARECOMP_AUDIO_TAPS_DIR` quand l'export audio est actif ;
   l'export ajoute les sections `===== AUDIO TAP =====` et `===== HITCH =====`.
 - `runtime/CMakeLists.txt` compile `audio_tap.c` et `frame_diag.c` dans `RT_C`.
-- Tests : 139 tests Python OK (1 skip), incluant les contrats des taps audio, des hooks
-  par image, des plafonds et des nouvelles sections d'export. Kotlin/Java et
-  `clang -fsyntax-only` OK.
-- **Reste à vérifier sur appareil** : pas d'ADB ici ; au prochain lancement, relever les
-  taps audio pour localiser l'étape des blocs nuls, et lire les lignes `[hitch]` avant
-  toute optimisation des saccades.
+- Tests : 141 tests Python OK (1 skip), incluant les contrats des taps audio/voix, la
+  cadence de `renderer_tick`, les compteurs d'attente et le suffixe `[hitch]`, les
+  plafonds et les nouvelles sections d'export. Kotlin/Java et `clang -fsyntax-only` OK.
+- **Reste à vérifier sur appareil** : pas d'ADB ici ; au prochain lancement, vérifier
+  l'absence des blocs nuls de 480 trames dans le mix, lire les lignes `[audio-tap] voice=`
+  et le suffixe `wait[...]` des lignes `[hitch]` `render-cpu`.
 

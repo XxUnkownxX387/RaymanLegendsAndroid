@@ -59,6 +59,7 @@ typedef struct {
     uint8_t bq_on[2], bq_reset[2];
     float bq[2][5];  // a0 a1 a2 b1 b2
     WaveBuf wb[WB_COUNT];
+    uint32_t diag_updates, diag_new, diag_flush_req;  // RequestUpdate observation counts
 } Voice;
 
 typedef struct {
@@ -785,6 +786,7 @@ static void render_frame(Renderer *r, float *stereo) {
         if (r->mix[m].buf) memset(r->mix[m].buf, 0, sizeof(float) * MIXBUF_MAX * N);
     int16_t tmp[HIST + 4096];
     float smp[4096];
+    bool tap_voice = audio_tap_on();
     for (uint32_t vi = 0; vi < r->voices; vi++) {
         Voice *v = &r->voice[vi];
         if (!v->in_use) continue;
@@ -794,6 +796,16 @@ static void render_frame(Renderer *r, float *stereo) {
         float ratio = (float)v->rate / r->sample_rate * v->pitch;
         if (!(ratio > 0) || ratio > 8) ratio = 1;
         int nch = v->chans > 6 ? 6 : v->chans;
+        AudioTapVoiceInfo diag_voice;
+        WaveBuf diag_wb = {0};
+        uint32_t diag_wb_index = 0, diag_consumed0 = 0;
+        if (tap_voice) {
+            ChanState *cs0 = &r->chst[v->chan_ids[0] % r->voices];
+            diag_wb_index = cs0->wb_index;
+            diag_wb = v->wb[diag_wb_index];
+            diag_consumed0 = cs0->consumed;
+            memset(&diag_voice, 0, sizeof diag_voice);
+        }
         for (int c = 0; c < nch; c++) {
             uint32_t rid = v->chan_ids[c] % r->voices;
             ChanState *cs = &r->chst[rid];
@@ -837,6 +849,14 @@ static void render_frame(Renderer *r, float *stereo) {
             cs->fraction = cs->fraction + ratio * N - need;
             if (cs->fraction < 0 || cs->fraction >= 1) cs->fraction = 0;
             memcpy(cs->hist, tmp + need, sizeof cs->hist);
+            if (tap_voice) {
+                audio_tap_voice_capture(vi, (uint32_t)c, smp, N, r->sample_rate);
+                if (c == 0) {
+                    diag_voice.got = got > 0 ? (uint32_t)got : 0;
+                    diag_voice.need = need > 0 ? (uint32_t)need : 0;
+                }
+                if (got < need) diag_voice.starved = 1;
+            }
             if (hf_log) {
                 // Goertzel power around 19.6 kHz (scaled by volume)
                 double w = 2 * M_PI * 19582.0 / r->sample_rate, cw = 2 * cos(w), q1 = 0, q2 = 0;
@@ -861,6 +881,44 @@ static void render_frame(Renderer *r, float *stereo) {
         for (int c = 0; c < nch; c++) {
             ChanRes *cr = &r->chres[v->chan_ids[c] % r->voices];
             memcpy(cr->prev, cr->mix, sizeof cr->prev);
+        }
+        if (tap_voice) {
+            ChanState *cs0 = &r->chst[v->chan_ids[0] % r->voices];
+            uint32_t valid = 0, sent = 0;
+            for (int i = 0; i < WB_COUNT; i++) {
+                if (cs0->valid[i]) valid |= 1u << i;
+                if (v->wb[i].sent) sent |= 1u << i;
+            }
+            diag_voice.voice = vi;
+            diag_voice.frame = r->elapsed_frames;
+            diag_voice.channels = (uint32_t)nch;
+            diag_voice.fmt = v->fmt;
+            diag_voice.rate = v->rate;
+            diag_voice.render_rate = r->sample_rate;
+            diag_voice.pitch = v->pitch;
+            diag_voice.ratio = ratio;
+            diag_voice.wb_index = diag_wb_index;
+            diag_voice.wb_count = v->wb_count;
+            diag_voice.wb_valid = valid;
+            diag_voice.wb_sent = sent;
+            diag_voice.wb_addr = diag_wb.addr;
+            diag_voice.wb_size = diag_wb.size;
+            diag_voice.played = cs0->played;
+            diag_voice.wb_start = diag_wb.start;
+            diag_voice.wb_end = diag_wb.end;
+            diag_voice.offset = cs0->offset > 0 ? (uint32_t)cs0->offset : 0;
+            diag_voice.loop_count = cs0->loop_count;
+            diag_voice.consumed = cs0->consumed;
+            diag_voice.freed = cs0->consumed - diag_consumed0;
+            diag_voice.fraction = cs0->fraction;
+            diag_voice.updates = v->diag_updates;
+            diag_voice.new_count = v->diag_new;
+            diag_voice.flush_count = v->diag_flush_req;
+            diag_voice.loop = diag_wb.loop;
+            diag_voice.eos = diag_wb.eos;
+            diag_voice.play_state = v->play_state;
+            diag_voice.drop = v->drop;
+            audio_tap_voice_log(&diag_voice);
         }
         v->bq_reset[0] = v->bq_reset[1] = 0;
         v->prev_volume = v->volume;
@@ -1296,19 +1354,33 @@ static void *renderer_tick(void *arg) {
                 target / (2 * (int)sizeof(float)));
         }
     }
+    uint64_t period_ns = r->sample_rate ? (uint64_t)N * 1000000000ull / r->sample_rate : 5000000ull;
+    uint64_t next_render = 0;
+    bool primed = false;
     Drain drain = {0};
     AudioDiag diag;
     audio_diag_prime(&diag, r->stream);
     uint64_t sec_render_ns = 0, sec_render_max = 0, sec_render_frames = 0, sec_put_frames = 0, sec_put_calls = 0;
     while (!r->quit) {
         if (r->stream) {
-            drain_wait(&drain, r->stream, target, (uint64_t)N * 1000000000ull / r->sample_rate, frame_bytes, &r->quit, "audren");
+            if (primed) {
+                // Fill once to the latency target, then mix one N-sample frame per period instead of
+                // draining the queue in a burst whenever the device removes a callback's worth of audio.
+                if (!drain.stalled && next_render) {
+                    uint64_t t = mono_ns();
+                    if (next_render > t) {
+                        struct timespec ts = {0, (long)(next_render - t)};
+                        nanosleep(&ts, NULL);
+                    }
+                }
+                drain_wait(&drain, r->stream, target, period_ns, frame_bytes, &r->quit, "audren");
+            }
         } else {
             clock_gettime(CLOCK_MONOTONIC, &now);
             uint64_t t = now.tv_sec * 1000000000ull + now.tv_nsec;
             if (!next) next = t;
             if (next > t) { struct timespec ts = {0, (long)(next - t)}; nanosleep(&ts, NULL); }
-            next += (uint64_t)N * 1000000000ull / r->sample_rate;
+            next += period_ns;
         }
         pthread_mutex_lock(&r->lock);
         if (r->state == 0) {
@@ -1329,6 +1401,14 @@ static void *renderer_tick(void *arg) {
             SDL_PutAudioStreamData(r->stream, out, frame_bytes);
             sec_put_frames += N;
             sec_put_calls++;
+            if (!primed) {
+                if (SDL_GetAudioStreamQueued(r->stream) >= target) {
+                    primed = true;
+                    next_render = mono_ns() + period_ns;
+                }
+            } else {
+                next_render = mono_ns() + period_ns;
+            }
         }
         if (mono_ns() - diag.last_ns >= 1000000000ull) {
             char extra[256];
@@ -1363,6 +1443,8 @@ static void update_voice(Renderer *r, Voice *v, const uint8_t *p, uint8_t *out, 
         for (int i = 0; i < WB_COUNT; i++) v->wb[i].sent = 1;
         v->is_new = 1;
     }
+    v->diag_updates++;
+    if (is_new) v->diag_new++;
     v->in_use = 1;
     uint8_t ps = p[10];
     if (ps == 0) v->play_state = 0;
@@ -1385,6 +1467,7 @@ static void update_voice(Renderer *r, Voice *v, const uint8_t *p, uint8_t *out, 
             v->splitter_id, v->mix_id, p[11], *(const uint32_t *)(p + 12), *(const uint32_t *)(p + 24));
     memcpy(v->chan_ids, p + 320 + s, 24);
     v->flush += p[345 + s];
+    v->diag_flush_req += p[345 + s];
     memcpy(&v->behaviour, p + 348 + s, 2);
     if (p[344 + s]) v->drop = 0;
     for (int f = 0; f < 2; f++) {  // BiquadFilterParameter: enable, reserved, s16 numerator[3], denominator[2] (Q14)
