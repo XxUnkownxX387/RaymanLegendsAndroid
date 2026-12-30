@@ -8,6 +8,10 @@
 int framepace_target(void);
 // The time between presents for it, nanoseconds (no limit: 1/300 s).
 uint64_t framepace_period_ns(void);
+// The simulation's own target: 60 fps (the game's speed is the same at 30 and at 60).
+int framepace_sim_target(void);
+// The simulation's own period: 1/60 s.
+uint64_t framepace_sim_period_ns(void);
 // true: the runtime paces the presents and sets the game's clock (1.8.2; LARECOMP_FRAMEPACE=0: the game's own pacing)
 bool framepace_on(void);
 // 1.8.2: the game is paused (pause menu, map) or the title screen's menu is up

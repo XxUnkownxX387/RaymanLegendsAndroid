@@ -560,6 +560,17 @@ class HomeUiTests(unittest.TestCase):
         self.assertIn('android:screenOrientation="sensorLandscape"', game)
         self.assertIn('android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"', game)
 
+    def test_game_activity_forces_landscape_orientation(self) -> None:
+        ga = read(APP / "GameActivity.java")
+        self.assertIn(
+            "public void setOrientationBis(int w, int h, boolean resizable, String hint) {",
+            ga,
+        )
+        self.assertIn(
+            'super.setOrientationBis(w, h, resizable, "LandscapeLeft LandscapeRight");',
+            ga,
+        )
+
     def test_game_activity_propagates_rotation_without_recreation(self) -> None:
         ga = read(APP / "GameActivity.java")
         self.assertIn("import android.content.res.Configuration;", ga)

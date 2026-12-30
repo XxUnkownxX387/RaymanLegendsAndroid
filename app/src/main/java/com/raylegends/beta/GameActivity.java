@@ -81,6 +81,15 @@ public class GameActivity extends SDLActivity {
         Log.i(TAG, "configuration changed: rotation=" + rotation);
     }
 
+    // SDL demande la orientation à la création de la fenêtre (setOrientationBis, appelé
+    // depuis Android_CreateWindow via le JNI). Sans hint, il choisit SENSOR_PORTRAIT si la
+    // taille initiale est portrait, ce qui écrase le manifest sensorLandscape. On impose
+    // donc le paysage sensoriel : hint "LandscapeLeft LandscapeRight".
+    @Override
+    public void setOrientationBis(int w, int h, boolean resizable, String hint) {
+        super.setOrientationBis(w, h, resizable, "LandscapeLeft LandscapeRight");
+    }
+
     // ------------------------------------------------------------- Environnement
 
     private static void setEnv(String name, String value) {

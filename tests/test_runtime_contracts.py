@@ -702,5 +702,60 @@ class RotationSurfaceTests(unittest.TestCase):
         self.assertNotIn("_Atomic bool surface_lost", dev)
 
 
+class AudioTapDefaultOffTests(unittest.TestCase):
+    """Point 1 : les captures sont désactivées par défaut (les deux variables d'env doivent être posées)."""
+
+    def test_taps_require_both_env_vars(self) -> None:
+        tap = read(REPO_ROOT / "runtime" / "audio_tap.c")
+        self.assertIn(
+            "g_enabled = (e && atoi(e) != 0) && (d && *d);",
+            tap,
+        )
+        self.assertIn(
+            "const char *e = getenv(\"LARECOMP_AUDIO_TAPS\");",
+            tap,
+        )
+
+
+class FramePaceSimulationTests(unittest.TestCase):
+    """Point 5 : la simulation tourne à 60 fps quel que soit le réglage d'affichage."""
+
+    def test_simulation_helpers_keep_60_fps(self) -> None:
+        hdr = read(REPO_ROOT / "runtime" / "framepace.h")
+        for token in (
+            "int framepace_sim_target(void);",
+            "uint64_t framepace_sim_period_ns(void);",
+        ):
+            self.assertIn(token, hdr)
+        src = read(REPO_ROOT / "runtime" / "hle" / "framepace.c")
+        for token in (
+            "int framepace_sim_target(void) {\n    return 60;",
+            "uint64_t framepace_sim_period_ns(void) {\n    return 1000000000ull / 60;",
+            "double period = framepace_sim_period_ns() / 1e9;",
+            "int target = framepace_sim_target();",
+            "int fps = framepace_sim_target();  // the simulation's own pace (60), not the display's",
+        ):
+            self.assertIn(token, src)
+
+    def test_rt_vfr_update_uses_the_simulation_pace(self) -> None:
+        src = read(REPO_ROOT / "runtime" / "hle" / "framepace.c")
+        vfr = src[src.index("void rt_vfr_update(uint64_t vfr) {"):]
+        self.assertIn("double period = framepace_sim_period_ns() / 1e9;", vfr)
+        self.assertIn("int target = framepace_sim_target();", vfr)
+
+
+class ReleaseBuildOptionsTests(unittest.TestCase):
+    """Point 2 : le runtime (C/C++) est compilé avec optimisation; le code du jeu avec -O1."""
+
+    def test_runtime_is_compiled_with_optimization(self) -> None:
+        cmake = read(REPO_ROOT / "runtime" / "CMakeLists.txt")
+        self.assertIn("-O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Wno-format", cmake)
+
+    def test_game_code_is_compiled_with_O1(self) -> None:
+        gb = read(REPO_ROOT / "runtime" / "gamebuild.c")
+        self.assertIn('-O1 -fno-strict-aliasing -Wno-return-type', gb)
+        self.assertIn('add(&a, "-O0");', gb)
+
+
 if __name__ == "__main__":
     unittest.main()

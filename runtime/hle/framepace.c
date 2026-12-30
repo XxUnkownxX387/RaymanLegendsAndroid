@@ -252,6 +252,17 @@ uint64_t framepace_period_ns(void) {
     return 1000000000ull / (uint64_t)(fps > 0 ? fps : FPS_CEILING);
 }
 
+// The simulation's own target: 60 fps. The game's speed does not follow the display
+// setting (30 fps): only the display (nvn/objects.c) is limited by it.
+int framepace_sim_target(void) {
+    return 60;
+}
+
+// The simulation's own period: 1/60 s.
+uint64_t framepace_sim_period_ns(void) {
+    return 1000000000ull / 60;
+}
+
 // The frame loop's vsync wait: the present keeps the pace instead (1: skipped; 0: the game's own wait).
 int rt_frame_wait(void) { return framepace_on(); }
 
@@ -314,7 +325,7 @@ void framepace_presented(uint64_t t, bool on_grid) {
     // 30 fps. A GUI animation that loops takes its length off once per frame, so in one a frame long (the map's) a
     // speed that goes above 1 and back takes the frame back over a whole number, and the game starts that animation's
     // effect again: the flash of the map's opening came back at random (#788). Up to 1 it stays inside the loop.
-    int fps = framepace_target();
+    int fps = framepace_sim_target();  // the simulation's own pace (60), not the display's
     float own = 30.0f / (float)(fps > 0 ? fps : FPS_CEILING), most = own > 1 ? own : 1;
     float real_step = (float)(real_smooth * 30);
     g_present_step = real_step < own * 1.1f ? own : real_step > most ? most : real_step;
@@ -605,8 +616,10 @@ void rt_vfr_update(uint64_t vfr) {
         last_target = -1;
     } else {
         if (s > 0.25) s = 0.25;  // (a load: not owed)
-        double period = framepace_period_ns() / 1e9;
-        int target = framepace_target();
+        // The simulation's own pace: 60 fps (the speed is the same at 30 and at 60;
+        // only the display is limited by the setting).
+        double period = framepace_sim_period_ns() / 1e9;
+        int target = framepace_sim_target();
         if (target != last_target) smooth = period, last_step = 0;  // (a new pace: start from it)
         last_target = target;
         // Frame rate changed in the menu: the interval goes to the new one at once - its average took dozens of frames,

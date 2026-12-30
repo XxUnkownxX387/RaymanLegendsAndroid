@@ -417,3 +417,56 @@ nouveau stub ; aucun allocateur ni `free` n'est modifié.
   `tests/test_audio_capture.py` (`tests/audio_capture_sim.c`) ; `tests/test_runtime_contracts.py`
   (tokens du nouveau code) et `tests/test_home_ui.py` (manifest GameActivity, override rotation) ; les
   tests C sont compilés seulement s'il y a un compilateur hôte (sinon skip).
+
+## 2026-12-30 — kilomètre 2 : son confirmé, captures désactivées par défaut, orientation forcée, simulation à 60
+
+### Jalon 1 : le son est confirmé parfait sur l'appareil
+
+- Le WAV `raylegends-audio.wav` (20 s) et les sidecars `[audio-tap]` (opus/mix/postmix/voix) sont valides sur l'appareil.
+
+### Point 1 (suite) : captures désactivées par défaut
+
+- `runtime/audio_tap.c` `tap_init_once` : `g_enabled` exige désormais les deux variables (`LARECOMP_AUDIO_TAPS=1` **et** un `LARECOMP_AUDIO_TAPS_DIR` non vide) :
+  `g_enabled = (e && atoi(e) != 0) && (d && *d);`. Aucune capture tant que l'option n'est pas activée.
+- L'option reste dans les paramètres (réglage `audioExport`), désactivée par défaut (`store.audioExport` vaut false) : aucun env, aucun fichier.
+
+### Point 2 (suite) : options de compilation du runtime et du code du jeu
+
+- Runtime (targets `rl_runtime` et `main` de `runtime/CMakeLists.txt`) : `-O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Wno-format`
+  (+ `-std=c++17` pour les .cpp via `target_compile_options`; le cppFlags Gradle ajoute `-std=c++20 -Wall -Wextra`).
+- Code du jeu (`runtime/gamebuild.c`) : `-O1 -fno-strict-aliasing -Wno-return-type -Wno-unused-label -fvisibility=hidden ...`,
+  avec `-O0` pour les fichiers de fonctions géantes (`add(&a, "-O0")`).
+- Le APK release (`./gradlew assembleRelease`) utilise ces mêmes options (aucun `CMAKE_BUILD_TYPE` spécifique dans `runtime/CMakeLists.txt`).
+
+### Point 3 (suite) : orientation forcée en paysage pour le jeu
+
+- SDL demande la orientation à la création de la fenêtre via `setOrientationBis` (`Android_CreateWindow` → `Android_JNI_SetOrientation`).
+- Sans hint, il choisit `SENSOR_PORTRAIT` si la taille initiale est portrait, ce qui écrase le manifest. La surcharge
+  `GameActivity.setOrientationBis` impose donc le hint `"LandscapeLeft LandscapeRight"` :
+  `super.setOrientationBis(w, h, resizable, "LandscapeLeft LandscapeRight")`.
+- Le manifest garde `sensorLandscape` + `configChanges` sur `.GameActivity`.
+
+### Point 4 : audit des réglages du menu (le bouton "Paramètres" existe déjà on l'écran d'accueil)
+
+| Réglage | Lu ? | Effet ? |
+| --- | --- | --- |
+| `keepScreenOn` | oui (`SettingsStore`) | oui : `FLAG_KEEP_SCREEN_ON` via `MainActivity.applySettings()` |
+| `animations` | oui | oui : `background.animationsEnabled` + transitions (`MainActivity`) |
+| `audioExport` | oui | oui (désactivé par défaut) : pose `LARECOMP_AUDIO_WAV`, `LARECOMP_AUDIO_TAPS=1`, `LARECOMP_AUDIO_TAPS_DIR` |
+| Dossier du jeu | oui (`GameDir`) | oui : `LARECOMP_GAME_DIR` |
+
+Aucun réglage retiré : tous sont lus et ont un effet. Le bouton "Paramètres" est déjà présent sur l'écran d'accueil (`addMenuButtons` → `Copy.Settings`).
+
+### Point 5 (suite) : simulation à 60 fps, seule l'affichage suit le réglage
+
+- `runtime/framepace.c` : nouvelles helpers `framepace_sim_target()` (retourne 60) et `framepace_sim_period_ns()` (1/60 s),
+  déclarées dans `runtime/framepace.h`.
+- `rt_vfr_update` et `framepace_presented` utilisent la période/cible de la simulation (60 fps) au lieu de
+  `framepace_period_ns()` / `framepace_target()` : la vitesse du jeu est identique à 30 et à 60.
+- L'affichage (nvn/objects.c) continue de suivre le réglage (`framepace_target()` / `framepace_period_ns()` / le cap
+  de vsyncs) : à 30 fps, la sortie est limitée à 30.
+
+### Tests
+
+- `tests/test_runtime_contracts.py` : `AudioTapDefaultOffTests`, `FramePaceSimulationTests`, `ReleaseBuildOptionsTests`.
+- `tests/test_home_ui.py` : `test_game_activity_forces_landscape_orientation`.

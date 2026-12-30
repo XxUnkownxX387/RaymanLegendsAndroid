@@ -98,7 +98,9 @@ static int g_enabled;
 static void tap_init_once(void) {
     const char *e = getenv("LARECOMP_AUDIO_TAPS");
     const char *d = getenv("LARECOMP_AUDIO_TAPS_DIR");
-    g_enabled = (e && atoi(e) != 0) || (d && *d);
+    // Disabled unless the export flag and the taps directory are both set:
+    // no capture (sidecar file) unless the export option is enabled.
+    g_enabled = (e && atoi(e) != 0) && (d && *d);
 }
 
 bool audio_tap_on(void) {
