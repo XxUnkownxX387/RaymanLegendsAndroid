@@ -796,6 +796,10 @@ object Screens {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = ui.dp(8f) },
         )
+
+        // Tous les réglages du menu en jeu, édités dans le même raylegends.ini (GameSettingsSection).
+        GameSettingsSection.add(card, activity, ui, store.animations)
+
         val gameDir = GameDir.get(activity)
         val mainInfo = GameDir.inspectMain(gameDir)
         card.addView(

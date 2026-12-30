@@ -470,3 +470,107 @@ Aucun réglage retiré : tous sont lus et ont un effet. Le bouton "Paramètres" 
 
 - `tests/test_runtime_contracts.py` : `AudioTapDefaultOffTests`, `FramePaceSimulationTests`, `ReleaseBuildOptionsTests`.
 - `tests/test_home_ui.py` : `test_game_activity_forces_landscape_orientation`.
+
+## 2026-12-30 (2) — 30 i/s = simulation 60 + affichage 30, log [pace], réglages à l'accueil
+
+### Point 1 : le blocage 30 i/s venait de la grille de présentation (nvn/objects.c)
+
+- Cause réelle : `NVN(nvnQueuePresentTexture)` dormait sur la grille à la période d'affichage
+  (`framepace_period_ns()` = 33 ms en mode 30), **sur le thread du jeu**. Le jeu produisait donc
+  ~30 images/s ; avec le ratio d'horloge désormais calé sur 60 (change précédent), le temps de jeu
+  avançait à ~0,5× → course ~2× plus lente. `vk_pace_frame` (exec.c) ne dort pas : le seul blocage
+  était bien ce sleep.
+- Nouvelle architecture :
+  - la grille du thread jeu utilise `framepace_sim_period_ns()` (**16,67 ms, simulation 60 i/s**) ;
+  - `runtime/pace_display.h` (pur, testable) décide quelles images sont montrées selon le ratio
+    `fps_mode_fps() / 60` (Bresenham : 1 image sur 2 à 30, 1 sur 3 à 20, 3/4 à 45, tout à 60/120) ;
+  - les images non montrées appellent quand même `backend_present` (comptage `g_game_frames`,
+    `present_game_half`, requête PRESENT async), avec un drapeau `vk_display_skip_next()` consommé
+    dans `vk_present_now` (device.c) : l'image sautée prend le chemin existant « pas d'image de
+    swapchain » (`have=false` → `renderer_submit()`), **sans** `vkAcquireNextImageKHR`, blit ni
+    `vkQueuePresentKHR`.
+- Buffers/fences : les listes de commandes du jeu (EXEC) et leurs fences sont indépendantes de la
+  présentation ; `nvnWindowAcquireTexture` signale déjà sa fence immédiatement et les textures
+  tournent en anneau. Une image sautée conserve donc ses soumissions GPU et la signalisation de ses
+  fences ; seule la présentation fenêtre est omise. Aucune attente supplémentaire à 30 vs 60.
+
+### Point 2 : log une fois par seconde `[pace] sim=N/s present=N/s target=N`
+
+- `PaceRateLog` (pace_display.h) compte les images de simulation et les images montrées sur une
+  fenêtre d'une seconde (horloge injectable) ; `nvnQueuePresentTexture` émet
+  `[pace] sim=60/s present=30/s target=30` en mode 30.
+- Export : `MainActivity.kt` collecte les lignes `[pace]` dans une section `===== PACE =====`.
+- Test de comportement (pas seulement du texte) : `tests/pace_display_sim.c` compilé/exécuté par
+  `tests/test_pace_display.py` : ratios 30/20/45/60/illimité, alternance régulière, et la ligne
+  exacte `[pace] sim=60/s present=30/s target=30` avec une fausse horloge.
+
+### Point 3 : tous les réglages du menu en jeu dans l'écran Paramètres de l'accueil
+
+- Nouveau `app/src/main/java/com/raylegends/beta/ui/GameSettingsSection.kt` :
+  - `GameIni` localise le **même** `raylegends.ini` que `runtime/settings.c` (bases
+    `getExternalFilesDir(null)` / `filesDir`, sous-dossiers `v160/v182/v190`, fichier le plus
+    récent), parse/écrit les lignes `clé = valeur` en conservant les autres ;
+  - `GameSettingsSchema` liste les réglages persistants des onglets Vidéo, Effets, Rendu, Système,
+    Audio, Contrôles, Tactile et Coop (~75) avec les mêmes clés/valeurs que le C ;
+  - l'UI est data-driven (switchs, cycles de choix, champs texte) et écrit l'INI immédiatement.
+    `Screens.settings` appelle `GameSettingsSection.add(...)`.
+- Les réglages non scalaires restent dans le menu en jeu (éditeur visuel de disposition tactile,
+  bindings manette/clavier, liste/ordre/import des mods, salons/code coop, cheats) : ils dépendent
+  du runtime, de la manette, du réseau ou d'un éditeur graphique.
+- Test de parité `tests/test_game_settings_ini.py` : chaque clé Kotlin est une clé acceptée par
+  `settings_load`, présence de tous les réglages principaux, options `frame_rate`/`resolution`
+  conformes, écran branché, section PACE export.
+
+#### Tableau d'audit (réglage → effet → redémarrage)
+
+Légende redémarrage : **Non** = pris en compte à chaud ; **Jeu** = relancer le jeu ; **App** =
+relancer l'application ; **Salon** = à la création/rejointe d'un salon coop.
+
+| Réglage (clé ini) | Effet | Redémarrage |
+| --- | --- | --- |
+| aspect | Format/cadrage caméra + HUD (widescreen) | Jeu (recommandé) |
+| center_world_map | Carte du monde recentrée 16:9 | Non |
+| show_fps | Overlay de performance | Non |
+| overlay | Style overlay (full/compact/fps) | Non |
+| overlay_scale / overlay_opacity / overlay_bg | Taille/opacité/fond de l'overlay | Non |
+| overlay_fps_color | Coloration du FPS | Non |
+| overlay_items (8 bits) | Lignes FPS/thermal/GPU/CPU/batterie/mémoire/1%bas/conso | Non |
+| touch_controls | Affiche/active les commandes tactiles | Non |
+| frame_rate | Cible d'**affichage** (la sim reste à 60) | Non |
+| thermal_cap | Bascule 30 en cas de chauffe | Non |
+| gpu_floor | Plancher de fréquence GPU (Turnip) | Non |
+| cutscenes_60 | Cinématiques à 60 (expérimental) | Non |
+| shadows / bloom / depth_of_field / ambient_occlusion / local_lights / light_shafts / grass | Effets graphiques correspondants | Non |
+| resolution | Échelle de rendu interne | Non |
+| dynamic_min | Plancher de résolution dynamique | Non |
+| upscaler | Upscale (bilinéaire/FSR1/SGSR1/bicubique) | Non |
+| output | Lignes de l'image de sortie | Non |
+| output_scaling | Mise à l'échelle GPU vs compositeur | Jeu (swapchain) |
+| scaling_filter | Filtre de mise à l'échelle | Non |
+| antialias | SMAA/FXAA/off | Non |
+| color_saturation / contrast / brightness | Post-traitement couleur | Non |
+| sync_lag | Compensation de latence | Non |
+| native_code | Code natif du jeu (expérimental) | Jeu |
+| pipe_prewarm | Préchauffage des pipelines | Jeu (prochain chargement) |
+| core_turns | Ordonnancement des cœurs façon Switch | Jeu |
+| shader_int32 | Calculs shader 32 bits | Jeu (tous les shaders) |
+| low_ram | Stratégie mémoire (auto/on/off) | App |
+| volume | Gain audio général | Non |
+| music_volume / effects_volume | Volumes par groupe audio (patchés au boot) | Jeu |
+| reverb | Réverbération | Non |
+| movie_audio | Pistes audio des cinématiques | Prochaine vidéo |
+| language | Langue du jeu | Jeu |
+| motion / motion_source / motion_flat | Gyroscope et source | Non |
+| pad_gyro_axes | Axes du gyro manette | Non |
+| vibration / vibration_phone | Rumble manette / vibreur téléphone | Non |
+| stick_deadzone / stick_anti_deadzone | Zones mortes des sticks | Non |
+| touch_scale / touch_opacity | Taille/opacité des boutons tactiles | Non |
+| touch_scheme | Disposition classique/icônes | Non |
+| touch_aim_sens / touch_cam_sens / touch_cam_sens_y / touch_drag_sens | Sensibilités caméra/visée | Non |
+| touch_talk / touch_lock_toggle / touch_run_toggle / touch_auto_run / touch_dpad / touch_ride / touch_hide_events / touch_minimap_top / touch_drag_camera / touch_cam_direct / touch_sticks_hidden / touch_half_areas | Comportements tactiles | Non |
+| coop_enabled | Construit l'overlay/stack coop au boot | Jeu |
+| coop_name / coop_room | Pseudo / nom de salle | Non / Salon |
+| coop_tint | Couleur du marqueur | Non |
+| coop_map_off | Masque les joueurs sur la carte | Non |
+| coop_enemyhp | Vie des ennemis (hôte) | Salon |
+| coop_port | Port réseau | Salon |

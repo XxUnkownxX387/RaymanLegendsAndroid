@@ -7,6 +7,7 @@
 #include "../kernel.h"
 #include "../settings.h"
 #include "../framepace.h"
+#include "../pace_display.h"
 #include "nvn.h"
 #include "vulkan/panvk_cs_hangs.h"
 #include "vulkan/watchdog.h"
@@ -1664,7 +1665,9 @@ NVN(nvnQueuePresentTexture) {
             static int steer;  // the grid moving back by small steps: 1 later, -1 earlier (the same way round)
             static int64_t steered;  // ... this far so far; past a whole vsync it is not working: left until a restart
             static bool stuck;
-            uint64_t period = framepace_period_ns(), target = last + period, t0 = plat_now_ns();
+            // The game/simulation grid is always the sim rate (60 fps): a 30 fps display cap only skips every other
+            // window present below, it never blocks the game thread for 33 ms (which made the game run in slow motion).
+            uint64_t period = framepace_sim_period_ns(), target = last + period, t0 = plat_now_ns();
             if (last && t0 < target) plat_sleep_until_ns(target);
             uint64_t t1 = plat_now_ns();
             g_blocked_ns += t1 - t0;
@@ -1680,6 +1683,18 @@ NVN(nvnQueuePresentTexture) {
             bool on_grid = last && t1 < target + period * (uint64_t)catchup;
             last = on_grid ? target : t1;
             framepace_presented(last, on_grid);
+            // Display cap vs simulation: pick the frames actually shown (evenly spread), count sim/shown for the
+            // once-a-second [pace] line, and make the next present skip the window image for a non-shown frame.
+            // The game thread is never held for the display cap: the grid above stays at the 60 fps sim rate.
+            static PaceDisplay disp;
+            static PaceRateLog rate;
+            int display_fps = fps_mode_fps();
+            pace_display_set(&disp, (uint32_t)framepace_sim_target(), display_fps > 0 ? (uint32_t)display_fps : 0u);
+            bool shown = pace_display_frame(&disp);
+            char pace_line[160];
+            if (pace_rate_tick(&rate, plat_now_ns(), shown, (uint32_t)display_fps, pace_line, sizeof pace_line))
+                LOG("%s\n", pace_line);
+            if (!shown) vk_display_skip_next();
             // The grid's phase against the display (vulkan/device.c backend_vsync_offset): the next frame queued half
             // a vsync before one - at once when the grid starts again (after a long frame, a hitch anyway), else by
             // 0.25 ms a frame once it is 0.5 ms off (the render thread's share of a frame changed, the grid drifted).

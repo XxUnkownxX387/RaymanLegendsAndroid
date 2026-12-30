@@ -333,6 +333,7 @@ class MainActivity : Activity() {
         val movieLines = mutableListOf<String>()
         val audioTapLines = mutableListOf<String>()
         val hitchLines = mutableListOf<String>()
+        val paceLines = mutableListOf<String>()
         var crashFound = false
         for (line in reader.lineSequence()) {
             if (!crashFound) {
@@ -350,6 +351,7 @@ class MainActivity : Activity() {
             if (line.trim().startsWith("[movie]")) movieLines.add(line)
             if (line.trim().startsWith("[audio-tap]")) audioTapLines.add(line)
             if (line.trim().startsWith("[hitch]")) hitchLines.add(line)
+            if (line.trim().startsWith("[pace]")) paceLines.add(line)
         }
         val writer = FileWriter(dst)
         for (l in crashLines) writer.write(l + "\n")
@@ -364,6 +366,8 @@ class MainActivity : Activity() {
         for (l in audioTapLines) writer.write(l + "\n")
         writer.write("\n===== HITCH =====\n")
         for (l in hitchLines) writer.write(l + "\n")
+        writer.write("\n===== PACE =====\n")
+        for (l in paceLines) writer.write(l + "\n")
         writer.write("\n===== JAVA EXCEPTIONS =====\n")
         for (e in javaExceptions) writer.write(e + "\n")
         writer.close()

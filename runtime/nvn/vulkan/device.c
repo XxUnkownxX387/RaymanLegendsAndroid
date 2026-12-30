@@ -2171,6 +2171,14 @@ static float g_shot_crop[4] = {0, 0, 1, 1};
 static double last_fps_time;
 static NvnTexture *g_last_presented;
 
+// Display-capped frame skip: the frame pacer (nvn/objects.c) sets this before a backend_present whose game frame is
+// not shown (e.g. every other frame in the 30 fps display mode). vk_present_now consumes it once and skips only the
+// swapchain acquire/blit/present; the frame's GPU submissions and fences have already run. Plain int + __atomic_*
+// (one game-thread producer, the render thread consumer in async mode).
+static int g_display_skip;
+void vk_display_skip_next(void) { __atomic_store_n(&g_display_skip, 1, __ATOMIC_RELEASE); }
+static bool display_skip_consume(void) { return __atomic_exchange_n(&g_display_skip, 0, __ATOMIC_ACQ_REL) != 0; }
+
 static void mkdir_p_capture(const char *dir) {
     char tmp[1024];
     snprintf(tmp, sizeof tmp, "%s", dir);
@@ -2230,6 +2238,7 @@ void vk_present_now(NvnTexture *t, uint64_t asked) {  // (the window's half of b
 #else
 void backend_present(NvnTexture *t) {
 #endif
+    bool display_skip = display_skip_consume();
     g_last_presented = t;
     TexBackend *b = vk_tex(t, true);
     b->presented = true;
@@ -2249,7 +2258,7 @@ void backend_present(NvnTexture *t) {
     static struct { bool ok; float vx, vy, vw, vh, pv[8]; } fg_place;
     TexBackend *after = NULL;
     uint64_t after_hold = 0;
-    {
+    if (!display_skip) {  // a display-capped frame is not shown: no generated frames either
         extern int vk_fg_frame(TexBackend *game, TexBackend **gen, uint64_t *hold_ns, uint64_t vsync_ns);
         TexBackend *gen[3];
         uint64_t hold = 0, vsync = __atomic_load_n(&vs_period, __ATOMIC_RELAXED);
@@ -2275,9 +2284,11 @@ void backend_present(NvnTexture *t) {
 #endif
     uint64_t t0 = SDL_GetTicksNS();
 #ifdef __ANDROID__
-    bool have = frame_begin_timed(black, render_start);
+    // A skipped display frame takes the same no-window-image path as a minimised window: renderer_submit() only,
+    // no swapchain acquire/blit/present (the frame's own GPU lists and fences already ran via the EXEC requests).
+    bool have = !display_skip && frame_begin_timed(black, render_start);
 #else
-    bool have = vk_frame_begin(black);
+    bool have = !display_skip && vk_frame_begin(black);
 #endif
     uint64_t nd = SDL_GetTicksNS() - t0;
     if (nd > 30000000) {

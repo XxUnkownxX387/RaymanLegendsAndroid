@@ -150,6 +150,9 @@ enum {
 void backend_init(void);
 void backend_execute(uint64_t handle);            // run a recorded command list
 void backend_present(NvnTexture *tex);            // show a texture in the window
+// Tell the next backend_present/vk_present_now to skip the swapchain acquire/blit/present (a display-capped frame
+// that is not shown). The GPU submissions and their fences still run; only the window image is skipped.
+void vk_display_skip_next(void);
 // The display's vsync for the frame pacer (vulkan/device.c): how much later (< 0: earlier) a frame handed over at t
 // (plat_now_ns) should go to be queued half a vsync before one, and the vsync period, ns. false: not known, or a grid
 // of `grid` ns is no whole number of vsyncs (no limit, 40 fps on 60 Hz): no phase to keep.
