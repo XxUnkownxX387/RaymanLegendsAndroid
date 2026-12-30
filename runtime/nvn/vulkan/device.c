@@ -1865,6 +1865,10 @@ static void vsync_update(uint64_t queued) {
     __atomic_store_n(&vs_anchor, a, __ATOMIC_RELAXED);
 }
 
+uint64_t vk_display_vsync_ns(void) {
+    return __atomic_load_n(&vs_period, __ATOMIC_RELAXED);
+}
+
 bool backend_vsync_offset(uint64_t t, uint64_t grid, int64_t *off, uint64_t *period) {
     uint64_t a = __atomic_load_n(&vs_anchor, __ATOMIC_RELAXED), p = __atomic_load_n(&vs_period, __ATOMIC_RELAXED);
     uint64_t d = __atomic_load_n(&vs_delay, __ATOMIC_RELAXED);

@@ -26,6 +26,7 @@
 #endif
 
 #include "../../benchmark_perf.h"
+#include "../../frame_diag.h"
 #include "job_queue.h"
 #include "../../hle.h"
 #include "../../kernel.h"
@@ -606,6 +607,41 @@ void vk_pace_frame(void) {
     uint64_t p = now - last, wt = w - last_wait;
     bool first = !last;
     last = now, last_wait = w;
+    FrameDiagCounters diag_c = frame_diag_take();
+    static uint64_t diag_frame_no;
+    uint64_t diag_frame = diag_frame_no++;
+#ifdef __ANDROID__
+    uint64_t diag_gpu_ns = 0, diag_render_ns = 0;
+    int diag_interval = 1;
+    {
+        static uint64_t diag_last_gpu_busy;
+        uint64_t total = gpu_busy_total, gpu = total - diag_last_gpu_busy;
+        diag_last_gpu_busy = total;
+        g_pace_gpu_ms = gpu / 1e6;
+        diag_gpu_ns = gpu;
+    }
+    {
+        extern bool vk_async_on(void);
+        extern uint64_t vk_async_frame_work_ns(void);
+        if (vk_async_on()) diag_render_ns = vk_async_frame_work_ns();
+    }
+    {
+        extern int g_present_interval;
+        diag_interval = g_present_interval;
+    }
+#else
+    uint64_t diag_gpu_ns = 0, diag_render_ns = 0;
+    int diag_interval = 1;
+#endif
+    if (!first) {
+        uint64_t diag_vsync_ns = 0;
+#ifdef __ANDROID__
+        extern uint64_t vk_display_vsync_ns(void);
+        diag_vsync_ns = vk_display_vsync_ns();
+#endif
+        frame_diag_hitch(diag_frame, p, p > wt ? p - wt : 0, diag_render_ns, diag_gpu_ns, wt,
+                         diag_vsync_ns, diag_interval, &diag_c);
+    }
     extern bool g_benchmark;
     extern void benchmark_frame(double period, double busy, double game, double render, double gpu);
     if (g_benchmark && !first && p > 100000000ull) benchmark_frame(p / 1e6, (p > wt ? p - wt : 0) / 1e6, (p > wt ? p - wt : 0) / 1e6, -1, -1);  // (its window keeps these too)
@@ -628,10 +664,7 @@ void vk_pace_frame(void) {
         // as well. Accepted on the Snapdragon 8 Elite (2026-10-16) but nothing measurable changed: off by default.
         static int no_gpu = -1;
         if (no_gpu < 0) no_gpu = getenv("LARECOMP_ADPF_GPU") == NULL;
-        static uint64_t last_busy;
-        uint64_t total = gpu_busy_total, gpu = total - last_busy;
-        last_busy = total;
-        g_pace_gpu_ms = gpu / 1e6;
+        uint64_t gpu = diag_gpu_ns;
         // (per presented frame, against 60 fps's budget in either mode: a 30 fps frame renders one image too - its GPU
         // time is what a 60 fps frame would take, and halved it looked comfortable: the clock stayed low)
         // The render hint defaults to the established wall-time signal; CPU-only timing is opt-in.
@@ -2237,6 +2270,7 @@ static _Atomic uint64_t boot_build_wait_ns, stat_build_wait_max_ns, stat_build_w
 
 static void account_build_wait(uint64_t dt) {
     stat_build_wait_ns += dt;
+    frame_diag_shader_wait(dt);
     bench_add(BP_BUILD_WAIT_NS, dt);
     atomic_fetch_add_explicit(&boot_build_wait_ns, dt, memory_order_relaxed);
     atomic_fetch_add_explicit(&stat_build_waits, 1, memory_order_relaxed);
@@ -4012,9 +4046,11 @@ static uint32_t current_trans_flags(int stage) {
 }
 
 static void compile_program_from_spirv(Prog *p, uint32_t *sv, size_t nv, uint32_t *sf, size_t nf, bool from_meta) {
+    uint64_t diag_t0 = plat_now_ns();
     if (!sv || !sf || atomic_load_explicit(&jobs_abort, memory_order_acquire)) {
         free(sv);
         free(sf);
+        frame_diag_shader_build(plat_now_ns() - diag_t0);
         signal_build_done(&p->state, 2);
         return;
     }
@@ -4039,6 +4075,7 @@ static void compile_program_from_spirv(Prog *p, uint32_t *sv, size_t nv, uint32_
         if (p->vs) vkDestroyShaderModule(g_vk.dev, p->vs, NULL);
         if (p->fs) vkDestroyShaderModule(g_vk.dev, p->fs, NULL);
         p->vs = p->fs = VK_NULL_HANDLE;
+        frame_diag_shader_build(plat_now_ns() - diag_t0);
         signal_build_done(&p->state, 2);
         return;
     }
@@ -4071,6 +4108,7 @@ static void compile_program_from_spirv(Prog *p, uint32_t *sv, size_t nv, uint32_
     atomic_fetch_add(&live_programs, 1);
     bool ok = p->vs && p->fs;
     if (from_meta && ok) atomic_fetch_add_explicit(&stat_meta_hits, 1, memory_order_relaxed);
+    frame_diag_shader_build(plat_now_ns() - diag_t0);
     signal_build_done(&p->state, ok ? 1 : 2);
 }
 
@@ -4083,10 +4121,12 @@ static void compile_program(void *arg) {
         return;
     }
     BENCH_BUILD();
+    uint64_t diag_spv_t0 = plat_now_ns();
     size_t nv = 0, nf = 0;
     uint64_t vs_spv_h = 0, fs_spv_h = 0;
     uint32_t *sv = vk_glsl_to_spirv_ex(p->vi->msl, STAGE_VERTEX, "vs", &nv, &vs_spv_h);
     uint32_t *sf = sv ? vk_glsl_to_spirv_ex(p->fi->msl, STAGE_FRAGMENT, "fs", &nf, &fs_spv_h) : NULL;
+    frame_diag_shader_build(plat_now_ns() - diag_spv_t0);
     // Translation metadata and Vulkan modules remain cached, but their source is no longer needed.
     free(p->vi->msl); p->vi->msl = NULL;
     free(p->fi->msl); p->fi->msl = NULL;
@@ -4145,6 +4185,7 @@ static void translate_program(void *arg) {
         signal_build_done(&p->state, 2);
         return;
     }
+    uint64_t diag_t0 = plat_now_ns();
     pthread_mutex_lock(&translate_lock);
     uint32_t vs_tf = current_trans_flags(STAGE_VERTEX), fs_tf = current_trans_flags(STAGE_FRAGMENT);
     maxwell_gmem_base = HEAP_BASE;
@@ -4182,11 +4223,13 @@ static void translate_program(void *arg) {
     pthread_mutex_unlock(&translate_lock);
     if (!p->vi->msl) {
         LOG("[shader] VS translate failed: %s (code %llx)\n", p->vi->error, (unsigned long long)p->code[0]);
+        frame_diag_shader_build(plat_now_ns() - diag_t0);
         signal_build_done(&p->state, 2);
         return;
     }
     if (!p->fi->msl) {
         LOG("[shader] FS translate failed: %s\n", p->fi->error);
+        frame_diag_shader_build(plat_now_ns() - diag_t0);
         signal_build_done(&p->state, 2);
         return;
     }
@@ -4194,6 +4237,7 @@ static void translate_program(void *arg) {
     if (atomic_load_explicit(&jobs_abort, memory_order_acquire)) {
         free(p->vi->msl); p->vi->msl = NULL;
         free(p->fi->msl); p->fi->msl = NULL;
+        frame_diag_shader_build(plat_now_ns() - diag_t0);
         signal_build_done(&p->state, 2);
         return;
     }
@@ -4262,6 +4306,7 @@ static void translate_program(void *arg) {
         char *g = glsl_input_att(p->fi->msl, p->fetch_slot, p->fetch_att, p->fetch_n, why, sizeof why);
         if (!g) {
             LOG("[shader] fs %llx: not readable as input attachments: %s\n", (unsigned long long)p->code[1], why);
+            frame_diag_shader_build(plat_now_ns() - diag_t0);
             signal_build_done(&p->state, 2);
             return;
         }
@@ -4282,9 +4327,11 @@ static void translate_program(void *arg) {
     if (atomic_load_explicit(&jobs_abort, memory_order_acquire)) {
         free(p->vi->msl); p->vi->msl = NULL;
         free(p->fi->msl); p->fi->msl = NULL;
+        frame_diag_shader_build(plat_now_ns() - diag_t0);
         signal_build_done(&p->state, 2);
         return;
     }
+    frame_diag_shader_build(plat_now_ns() - diag_t0);
     run_job_ex(compile_program, p, atomic_load_explicit(&p->urgent, memory_order_relaxed) != 0);
 }
 
@@ -4360,7 +4407,10 @@ static void prog_fast_or_translate(void *arg) {
         return;
     }
     BENCH_BUILD();
-    if (prog_load_from_meta_cache(p, false, 0, 0, 0)) return;
+    uint64_t diag_t0 = plat_now_ns();
+    bool cached = prog_load_from_meta_cache(p, false, 0, 0, 0);
+    if (cached) return;
+    frame_diag_shader_build(plat_now_ns() - diag_t0);
     if (atomic_load_explicit(&jobs_abort, memory_order_acquire)) {
         signal_build_done(&p->state, 2);
         return;
@@ -5045,6 +5095,7 @@ static bool build_pipeline_ex(Pipe *pp, bool cache_only) {
     }
     if (!cache_only) test_build_hang(pp);  // (cache_only never compiles)
     uint64_t bench_t0 = bench_clock();
+    uint64_t diag_t0 = cache_only ? 0 : plat_now_ns();
     PipeKey *k = &pp->k;
     VkPipelineShaderStageCreateInfo stages[2] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = k->prog->vs, .pName = "main"},
@@ -5138,6 +5189,7 @@ static bool build_pipeline_ex(Pipe *pp, bool cache_only) {
             if (cache_only) return false;
             pp->retry_s = g_exec_s + 5;
             atomic_store(&pipe_oom, 1);
+            frame_diag_shader_build(plat_now_ns() - diag_t0);
             signal_build_done(&pp->state, 2);
             return false;
         }
@@ -5232,6 +5284,7 @@ static bool build_pipeline_ex(Pipe *pp, bool cache_only) {
         if (mem) pp->retry_s = g_exec_s + wait;
         if (free_unused) atomic_store(&pipe_oom, 1);
     }
+    if (diag_t0) frame_diag_shader_build(plat_now_ns() - diag_t0);
     signal_build_done(&pp->state, r == VK_SUCCESS ? 1 : 2);
     return r == VK_SUCCESS;
 }
@@ -9253,10 +9306,11 @@ static void build_compute(void *arg) {
         return;
     }
     BENCH_BUILD();
+    uint64_t diag_t0 = plat_now_ns();
     size_t n = 0;
     uint32_t *spv = vk_glsl_to_spirv(cp->si->msl, STAGE_COMPUTE, "cs", &n);
     free(cp->si->msl); cp->si->msl = NULL;
-    if (!spv) { signal_build_done(&cp->p.state, 2); return; }
+    if (!spv) { frame_diag_shader_build(plat_now_ns() - diag_t0); signal_build_done(&cp->p.state, 2); return; }
 #ifdef __ANDROID__
     uint64_t hang_h = 0;
     if (cs_hang_on()) {
@@ -9264,6 +9318,7 @@ static void build_compute(void *arg) {
         if (!hang_h) hang_h = 1;
         if (cs_hang_known(hang_h)) {
             free(spv);
+            frame_diag_shader_build(plat_now_ns() - diag_t0);
             signal_build_done(&cp->p.state, 2);
             return;
         }
@@ -9273,6 +9328,7 @@ static void build_compute(void *arg) {
     VkShaderModule m = vk_module(spv, n);
     if (!m) {
         free(spv);
+        frame_diag_shader_build(plat_now_ns() - diag_t0);
         signal_build_done(&cp->p.state, 2);
         return;
     }
@@ -9306,6 +9362,7 @@ static void build_compute(void *arg) {
     }
     vkDestroyShaderModule(g_vk.dev, m, NULL);
     free(spv);
+    frame_diag_shader_build(plat_now_ns() - diag_t0);
     signal_build_done(&cp->p.state, r == VK_SUCCESS ? 1 : 2);  // (last: from here vk_exec_reset may free it)
 }
 

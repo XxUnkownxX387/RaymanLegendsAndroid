@@ -241,3 +241,80 @@ nouveau stub ; aucun allocateur ni `free` n'est modifié.
   les lignes `[movie]` et l'absence du crash `f_1009f08fc`, puis passer l'écran titre sans
   erreur NVN/Stop.
 
+## 2026-12-30 — jeu 1.2 jouable, analyse audio et instrumentation des saccades
+
+### Jalon « jeu 1.2 jouable » : `95b6830`
+
+- Commit `95b6830` sur `test/tls-suspect` (`feat(runtime): stub movie:: 1.2 (EOS propre) et
+  version du main affichée`), poussé ; CI GitHub Actions `52698574518` en succès
+  (build/tests, garde-fous anti-jeu, APK release signé).
+- Validation locale : 133 tests Python OK (1 skip), `:app:compileDebugKotlin` /
+  `:app:compileDebugJavaWithJavac` OK, `clang -fsyntax-only` OK.
+- Le dossier du jeu (`exefs/main` + `romfs/`) reste lu sur place et persistant ; aucun
+  fichier supprimé, allocateur et `free` inchangés. Les 7 patchs `c45906` restent des
+  diagnostics non portés sur 1.2 : `patches_for("f466da1d713533c2e75f8d19d31909b6") == {}`.
+
+### Analyse du WAV postmix actuel (sans conclusion sur l'étape fautive)
+
+- Fichier `/storage/emulated/0/Download/raylegends-audio.wav` : 7 680 044 octets, 20 s,
+  960 000 trames stéréo, float32, 48 kHz. Le WAV postmix SDL représente la sortie finale
+  après conversion/gain SDL et inclut le zéro-remplissage des fins de buffers SDL
+  (underflow) : il ne localise pas à lui seul l'étape fautive.
+- Premier échantillon non nul à la trame 245. 464 blocs de zéros ≥ 50 trames :
+  459×480, 2×1440, 1×960, 1×1920, plus 245 au début. 462/464 débuts sont alignés sur
+  240 modulo 480 (tous multiples de 240).
+- Périodicité dominante : 30 ms de son puis 10 ms de zéros toutes les 40 ms (débuts à
+  720 + 1920·k), avec interruptions irrégulières (écarts 2880/3840/8640/2400/1680/720).
+  Environ 23,7 % des blocs de 240 trames sont totalement nuls après la première seconde ;
+  le signal avant/après les trous est compatible avec un mute/répétition de 10 ms plus
+  qu'avec un silence aléatoire.
+- Ancien WAV `/storage/emulated/0/Download/Rayman beta/raylegends-audio.wav` entièrement
+  nul (119 040 trames), antérieur à `48053da` : inutilisable comme référence.
+
+### Instrumentation audio bornée (`runtime/audio_tap.c`, `runtime/audio_tap.h`)
+
+- Taps d'observation seule, activés par `LARECOMP_AUDIO_TAPS=1` ou un
+  `LARECOMP_AUDIO_TAPS_DIR` non vide, sans modifier le chemin audio :
+  1. PCM Opus après `HardwareOpusDecoder::DecodeInterleaved` réussi (s16 entrelacé,
+     par décodeur enregistré au `Initialize` réussi) ;
+  2. sortie mix `render_frame` juste avant `SDL_PutAudioStreamData` (f32 stéréo) ;
+  3. buffer postmix SDL (f32, canaux du device).
+- Chaque flux tient des compteurs bornés : blocs nuls ≥ 50, longueur exacte 480, alignement
+  du début modulo 480 (`align0`, `align240`, `alignOther`), périodicité 1920 trames
+  (40 ms à 48 kHz), run nul maximal. Lignes `[audio-tap]` toutes les ~2 s.
+- Registre borné à 32 décodeurs, 8 flux Opus avec stats ; captures sidecar limitées aux
+  4 premiers décodeurs Opus (`raylegends-audio-opus-N.s16le`), au mix
+  (`raylegends-audio-mix.f32le`) et au postmix (`raylegends-audio-postmix.f32le`),
+  plafonnées à 20 s par flux. Le postmix est aussi attaché quand seul le tap est actif,
+  sans `LARECOMP_AUDIO_WAV`.
+- Prochaine étape sur appareil : comparer les trois taps pour identifier l'étape qui
+  introduit les blocs de zéros de 480 trames, puis corriger à partir de cette preuve.
+
+### Instrumentation des saccades (`runtime/frame_diag.c`, `runtime/frame_diag.h`)
+
+- Compteurs par image toujours actifs (atomiques, remis à zéro par `frame_diag_take()` à
+  chaque image présentée) : fichier (`fs.c` lectures `storage` et `file`), shader
+  (construction dans `compile_program_from_spirv`, `compile_program`,
+  `translate_program`, `prog_fast_or_translate`, `build_pipeline_ex`, `build_compute` ;
+  attente dans `account_build_wait`), texture (décodage ASTC/BC et upload dans
+  `textures.c`).
+- Cause dominante classée parmi `gpu`, `shader`, `file`, `texture`, `game-cpu`,
+  `render-cpu`, `cadence` (cette dernière tient compte de l'intervalle `g_present_interval`
+  et de la période vsync via `vk_display_vsync_ns()` dans `device.c`).
+- Ligne `[hitch]` fixe ≤ 512 octets pour chaque image > 25 ms, y compris les images
+  > 100 ms avant le retour anticipé de `vk_pace_frame` ; plafond 512 lignes puis une ligne
+  de suppression. Aucune optimisation des saccades sans ces mesures préalables.
+
+### Application et tests
+
+- `MainActivity.applyAudioExportEnv()` crée `Download/raylegends-audio-taps` et pose
+  `LARECOMP_AUDIO_TAPS=1` + `LARECOMP_AUDIO_TAPS_DIR` quand l'export audio est actif ;
+  l'export ajoute les sections `===== AUDIO TAP =====` et `===== HITCH =====`.
+- `runtime/CMakeLists.txt` compile `audio_tap.c` et `frame_diag.c` dans `RT_C`.
+- Tests : 139 tests Python OK (1 skip), incluant les contrats des taps audio, des hooks
+  par image, des plafonds et des nouvelles sections d'export. Kotlin/Java et
+  `clang -fsyntax-only` OK.
+- **Reste à vérifier sur appareil** : pas d'ADB ici ; au prochain lancement, relever les
+  taps audio pour localiser l'étape des blocs nuls, et lire les lignes `[hitch]` avant
+  toute optimisation des saccades.
+

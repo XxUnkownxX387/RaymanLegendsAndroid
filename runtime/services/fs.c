@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "../benchmark_perf.h"
+#include "../frame_diag.h"
 #include "../mods.h"
 #include "../hle.h"
 #include "../ipc.h"
@@ -1008,8 +1009,10 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
         if (size > b->size) size = b->size;
         plat_write_prepare(b->addr, size);  // (pread into pages write tracking made read-only: EFAULT)
         uint64_t bench_read_t = bench_clock();
+        uint64_t diag_read_t = plat_now_ns();
         ssize_t n = st->plain ? pread_guest(st->fd, (uint8_t *)(uintptr_t)b->addr, size, off)
                               : romfs_read(st->fd, (uint8_t *)(uintptr_t)b->addr, size, off);
+        frame_diag_file(plat_now_ns() - diag_read_t);
         bench_io_done(BP_FILE_NS, BP_FILE_BYTES, bench_read_t, n > 0 ? (uint64_t)n : 0);
         if (n < 0) LOG("[fs] storage read failed at %llx: %s\n", off, strerror(errno));
         if (st->plain || R->dlc) break;
@@ -1247,7 +1250,9 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         if ((uint64_t)size > b->size) size = (int64_t)b->size;
         plat_write_prepare(b->addr, size);
         uint64_t bench_read_t = bench_clock();
+        uint64_t diag_read_t = plat_now_ns();
         ssize_t n = pread_guest(f->fd, (void *)(uintptr_t)b->addr, (size_t)size, (uint64_t)off);
+        frame_diag_file(plat_now_ns() - diag_read_t);
         bench_io_done(BP_FILE_NS, BP_FILE_BYTES, bench_read_t, n > 0 ? (uint64_t)n : 0);
         save_read(f, off, size);
         if (strstr(f->path, "savedata")) {

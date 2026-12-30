@@ -10,6 +10,7 @@
 #include "../hle.h"
 #include "../settings.h"
 #include "../ipc.h"
+#include "../audio_tap.h"
 
 // ------------------------------------------------------------------ audren: a CPU mixer modelled on
 // Ryujinx's AudioRenderer (VoiceState / DataSourceHelper / StateUpdater, copies in notes/ryujinx_audio).
@@ -1147,6 +1148,10 @@ static void wav_close_session_locked(const char *reason) {
 
 static void SDLCALL audio_wav_postmix(void *userdata, const SDL_AudioSpec *spec, float *buffer, int buflen) {
     if (!spec || !buffer || buflen <= 0 || spec->freq <= 0 || spec->channels <= 0) return;
+    {
+        uint32_t frames = (uint32_t)(buflen / ((int)sizeof(float) * spec->channels));
+        if (frames) audio_tap_postmix(buffer, frames, (uint32_t)spec->freq, (uint32_t)spec->channels);
+    }
     const void *self = userdata;
     pthread_mutex_lock(&g_wav.lock);
     if (g_wav.finished) {
@@ -1232,7 +1237,8 @@ static void SDLCALL audio_wav_postmix(void *userdata, const SDL_AudioSpec *spec,
 
 static void audio_wav_attach(SDL_AudioStream *stream) {
     const char *path = getenv("LARECOMP_AUDIO_WAV");
-    if (!path || !*path || !stream) return;
+    bool wav = path && *path;
+    if ((!wav && !audio_tap_on()) || !stream) return;
     SDL_AudioDeviceID dev = SDL_GetAudioStreamDevice(stream);
     if (!dev) {
         LOG("[audio-wav] postmix attach skipped: stream has no device (%s)\n", SDL_GetError());
@@ -1240,8 +1246,10 @@ static void audio_wav_attach(SDL_AudioStream *stream) {
     }
     if (!SDL_SetAudioPostmixCallback(dev, audio_wav_postmix, stream))
         LOG("[audio-wav] postmix attach failed on device %u: %s\n", (unsigned)dev, SDL_GetError());
-    else
+    else if (wav)
         LOG("[audio-wav] postmix attached to device %u (%s)\n", (unsigned)dev, path);
+    else
+        LOG("[audio-tap] postmix attached to device %u (taps only)\n", (unsigned)dev);
 }
 
 static void audio_wav_detach(SDL_AudioStream *stream) {
@@ -1316,6 +1324,7 @@ static void *renderer_tick(void *arg) {
         }
         pthread_mutex_unlock(&r->lock);
         if (r->stream) {
+            audio_tap_mix(out, N, r->sample_rate, 2);
             apply_gain(r->stream);
             SDL_PutAudioStreamData(r->stream, out, frame_bytes);
             sec_put_frames += N;

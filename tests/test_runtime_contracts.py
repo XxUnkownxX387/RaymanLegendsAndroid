@@ -413,5 +413,93 @@ class FsOpenFileDiagnosticsTests(unittest.TestCase):
         self.assertLess(block.index("if (fd < 0)"), block.index("[fs-open] host requested="))
 
 
+class AudioTapDiagnosticsTests(unittest.TestCase):
+    def test_audio_tap_sources_are_compiled_and_bounded(self) -> None:
+        cmake = read(REPO_ROOT / "runtime" / "CMakeLists.txt")
+        self.assertIn("${R}/runtime/audio_tap.c", cmake)
+        self.assertIn("${R}/runtime/frame_diag.c", cmake)
+        tap = read(REPO_ROOT / "runtime" / "audio_tap.c")
+        self.assertIn("#define AUDIO_TAP_MAX_OPUS 8", tap)
+        self.assertIn("#define AUDIO_TAP_CAPTURE_OPUS 4", tap)
+        self.assertIn("#define AUDIO_TAP_MAX_DECODERS 32", tap)
+        self.assertIn("#define AUDIO_TAP_CAP_SECONDS 20ull", tap)
+        self.assertIn("LARECOMP_AUDIO_TAPS", tap)
+        self.assertIn("LARECOMP_AUDIO_TAPS_DIR", tap)
+        self.assertIn("[audio-tap]", tap)
+        self.assertIn("runs480", tap)
+        self.assertIn("periodic1920", tap)
+        self.assertIn("align240", tap)
+
+    def test_audio_tap_hooks_cover_opus_mix_and_postmix(self) -> None:
+        opus = read(REPO_ROOT / "runtime" / "hle" / "opus.c")
+        audio = read(AUDIO)
+        self.assertIn('#include "../audio_tap.h"', opus)
+        self.assertIn("audio_tap_opus_register(self, (uint32_t)sr, (uint32_t)ch);", opus)
+        self.assertIn("audio_tap_opus(self, (const void *)(uintptr_t)pcm, samples, cap);", opus)
+        self.assertLess(opus.index("audio_tap_opus_register("), opus.index("DecodeInterleaved"))
+        self.assertIn('#include "../audio_tap.h"', audio)
+        self.assertIn("audio_tap_mix(out, N, r->sample_rate, 2);", audio)
+        self.assertLess(audio.index("audio_tap_mix(out, N, r->sample_rate, 2);"), audio.index("SDL_PutAudioStreamData(r->stream, out, frame_bytes);"))
+        self.assertIn("audio_tap_postmix(buffer, frames, (uint32_t)spec->freq, (uint32_t)spec->channels);", audio)
+        attach = audio[audio.index("static void audio_wav_attach("):audio.index("static void audio_wav_detach(")]
+        self.assertIn("if ((!wav && !audio_tap_on()) || !stream) return;", attach)
+        self.assertIn("audio_tap_on()", attach)
+
+
+class FrameDiagTests(unittest.TestCase):
+    def test_frame_diag_is_bounded_and_logs_slow_frames(self) -> None:
+        diag = read(REPO_ROOT / "runtime" / "frame_diag.c")
+        self.assertIn("#define FRAME_DIAG_HITCH_THRESHOLD_NS 25000000ull", diag)
+        self.assertIn("#define FRAME_DIAG_HITCH_LIMIT 512u", diag)
+        self.assertIn('LOG("[hitch]', diag)
+        self.assertIn("further frames over 25 ms suppressed", diag)
+        self.assertIn("char line[512]", diag)
+        for cause in ("gpu", "shader", "file", "texture", "game-cpu", "render-cpu", "cadence"):
+            self.assertIn(f'"{cause}"', diag)
+
+    def test_frame_diag_hooks_cover_file_shader_texture_gpu_and_cadence(self) -> None:
+        fs = read(REPO_ROOT / "runtime" / "services" / "fs.c")
+        self.assertIn('#include "../frame_diag.h"', fs)
+        self.assertGreaterEqual(fs.count("frame_diag_file(plat_now_ns() - diag_read_t);"), 2)
+        ex = read(REPO_ROOT / "runtime" / "nvn" / "vulkan" / "exec.c")
+        self.assertIn('#include "../../frame_diag.h"', ex)
+        self.assertIn("frame_diag_shader_wait(dt);", ex)
+        self.assertGreaterEqual(ex.count("frame_diag_shader_build(plat_now_ns()"), 6)
+        self.assertIn("FrameDiagCounters diag_c = frame_diag_take();", ex)
+        pace = ex[ex.index("void vk_pace_frame(void)"):]
+        hitch = pace.index("frame_diag_hitch(diag_frame")
+        early = pace.index("if (first || p > 100000000ull) return;")
+        self.assertLess(hitch, early)
+        tex = read(REPO_ROOT / "runtime" / "nvn" / "vulkan" / "textures.c")
+        self.assertIn('#include "../../frame_diag.h"', tex)
+        self.assertIn("frame_diag_texture_decode(elapsed);", tex)
+        self.assertIn("frame_diag_texture_decode(decode_ns);", tex)
+        self.assertIn("frame_diag_texture_upload(SDL_GetTicksNS() - diag_upload_start);", tex)
+        dev = read(REPO_ROOT / "runtime" / "nvn" / "vulkan" / "device.c")
+        self.assertIn("uint64_t vk_display_vsync_ns(void)", dev)
+        self.assertIn("__atomic_load_n(&vs_period, __ATOMIC_RELAXED)", dev)
+
+
+class AudioTapExportTests(unittest.TestCase):
+    def test_settings_enable_audio_taps_directory(self) -> None:
+        main = read(REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "raylegends" / "beta" / "MainActivity.kt")
+        fn = main[main.index("private fun applyAudioExportEnv()"):main.index("// -------------------------------------------------------------- Divers")]
+        self.assertIn('File(dir, "raylegends-audio-taps")', fn)
+        self.assertIn("if (!taps.isDirectory) taps.mkdirs()", fn)
+        self.assertIn('Os.setenv("LARECOMP_AUDIO_TAPS", "1", true)', fn)
+        self.assertIn('Os.setenv("LARECOMP_AUDIO_TAPS_DIR", taps.absolutePath, true)', fn)
+
+    def test_export_keeps_audio_tap_and_hitch_lines(self) -> None:
+        main = read(REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "raylegends" / "beta" / "MainActivity.kt")
+        self.assertIn("val audioTapLines = mutableListOf<String>()", main)
+        self.assertIn('if (line.trim().startsWith("[audio-tap]")) audioTapLines.add(line)', main)
+        self.assertIn('writer.write("\\n===== AUDIO TAP =====\\n")', main)
+        self.assertIn("for (l in audioTapLines) writer.write(l + \"\\n\")", main)
+        self.assertIn("val hitchLines = mutableListOf<String>()", main)
+        self.assertIn('if (line.trim().startsWith("[hitch]")) hitchLines.add(line)', main)
+        self.assertIn('writer.write("\\n===== HITCH =====\\n")', main)
+        self.assertIn("for (l in hitchLines) writer.write(l + \"\\n\")", main)
+
+
 if __name__ == "__main__":
     unittest.main()

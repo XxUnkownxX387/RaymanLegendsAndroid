@@ -331,6 +331,8 @@ class MainActivity : Activity() {
         val twatchLines = mutableListOf<String>()
         val fsOpenLines = mutableListOf<String>()
         val movieLines = mutableListOf<String>()
+        val audioTapLines = mutableListOf<String>()
+        val hitchLines = mutableListOf<String>()
         var crashFound = false
         for (line in reader.lineSequence()) {
             if (!crashFound) {
@@ -346,6 +348,8 @@ class MainActivity : Activity() {
             if (line.trim().startsWith("[twatch]")) twatchLines.add(line)
             if (line.trim().startsWith("[fs-open]")) fsOpenLines.add(line)
             if (line.trim().startsWith("[movie]")) movieLines.add(line)
+            if (line.trim().startsWith("[audio-tap]")) audioTapLines.add(line)
+            if (line.trim().startsWith("[hitch]")) hitchLines.add(line)
         }
         val writer = FileWriter(dst)
         for (l in crashLines) writer.write(l + "\n")
@@ -356,6 +360,10 @@ class MainActivity : Activity() {
         for (l in fsOpenLines) writer.write(l + "\n")
         writer.write("\n===== MOVIE =====\n")
         for (l in movieLines) writer.write(l + "\n")
+        writer.write("\n===== AUDIO TAP =====\n")
+        for (l in audioTapLines) writer.write(l + "\n")
+        writer.write("\n===== HITCH =====\n")
+        for (l in hitchLines) writer.write(l + "\n")
         writer.write("\n===== JAVA EXCEPTIONS =====\n")
         for (e in javaExceptions) writer.write(e + "\n")
         writer.close()
@@ -517,6 +525,10 @@ class MainActivity : Activity() {
             if (!dir.isDirectory) dir.mkdirs()
             val path = File(dir, "raylegends-audio.wav").absolutePath
             Os.setenv("LARECOMP_AUDIO_WAV", path, true)
+            val taps = File(dir, "raylegends-audio-taps")
+            if (!taps.isDirectory) taps.mkdirs()
+            Os.setenv("LARECOMP_AUDIO_TAPS", "1", true)
+            Os.setenv("LARECOMP_AUDIO_TAPS_DIR", taps.absolutePath, true)
         } catch (_: Exception) {
             // setenv échoue rarement sur ces clés
         }

@@ -1,0 +1,29 @@
+// Per-frame hitch diagnostics. Counters are always active and cheap (atomic accumulators); the
+// [hitch] log line is emitted for each frame whose period is over 25 ms, with its dominant cause.
+// The output is bounded (fixed line limit, fixed-size line) and exported by MainActivity.
+#pragma once
+#include <stdint.h>
+
+typedef struct {
+    uint64_t file_ns;
+    uint64_t shader_build_ns;
+    uint64_t shader_wait_ns;
+    uint64_t texture_decode_ns;
+    uint64_t texture_upload_ns;
+    uint32_t file_ops;
+    uint32_t shader_builds;
+    uint32_t shader_waits;
+    uint32_t texture_ops;
+} FrameDiagCounters;
+
+void frame_diag_file(uint64_t ns);
+void frame_diag_shader_build(uint64_t ns);
+void frame_diag_shader_wait(uint64_t ns);
+void frame_diag_texture_decode(uint64_t ns);
+void frame_diag_texture_upload(uint64_t ns);
+FrameDiagCounters frame_diag_take(void);
+
+// One bounded [hitch] line when period_ns > 25 ms. Times are host monotonic ns.
+void frame_diag_hitch(uint64_t frame, uint64_t period_ns, uint64_t game_ns, uint64_t render_ns,
+                      uint64_t gpu_ns, uint64_t blocked_ns, uint64_t vsync_ns, int present_interval,
+                      const FrameDiagCounters *c);

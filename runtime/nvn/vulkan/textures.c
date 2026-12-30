@@ -13,6 +13,7 @@
 #endif
 
 #include "../../benchmark_perf.h"
+#include "../../frame_diag.h"
 #include "../../settings.h"
 #include "vk.h"
 #include "../astc.h"
@@ -967,7 +968,7 @@ static uint64_t bc_upload_blocks(VkCommandBuffer cb, TexBackend *b, const uint8_
     uint64_t out_size = bpp ? (uint64_t)wb * 4 * hb * 4 * bpp : (uint64_t)wb * hb * bc_out_block(b->bc_vf);
     VkSpan s = vk_transient(out_size, 16);
     bool measure_decode = bench_on();
-    uint64_t decode_start = (decode_ns || measure_decode) ? SDL_GetTicksNS() : 0;
+    uint64_t decode_start = SDL_GetTicksNS();
     if (bpp) {
         bc_decode(b->bc_vf, blocks, wb, hb, bsize, s.ptr, bpp);
     } else {
@@ -1009,9 +1010,10 @@ static uint64_t bc_upload_blocks(VkCommandBuffer cb, TexBackend *b, const uint8_
             }
         }
     }
-    if (decode_start) {
+    {
         uint64_t elapsed = SDL_GetTicksNS() - decode_start;
         if (decode_ns) *decode_ns = elapsed;
+        frame_diag_texture_decode(elapsed);
         if (measure_decode) bench_record(BP_BC_NS, elapsed);
     }
     uint32_t iw = level_w(b, lv), ih = level_h(b, lv);
@@ -1609,6 +1611,7 @@ static bool upload_texture_impl(NvnTexture *t, TexBackend *b, bool for_rt_load) 
 #endif
     rt_gpu_copy_note("textures.c", "upload_texture", t->addr, total, 0, 0);
     uint64_t bench_upload_start = bench_clock();
+    uint64_t diag_upload_start = SDL_GetTicksNS();
     VkCommandBuffer cb;
     if (in_main) {
         // Already uploaded once: earlier draws in s->main (or s->upload's prior copy) may reference the old contents.
@@ -1644,9 +1647,10 @@ static bool upload_texture_impl(NvnTexture *t, TexBackend *b, bool for_rt_load) 
                 if (b->tp > 0 && layer == 0) texpatch_apply(b->tp - 1, lv, blocks, l.w, l.h, l.wb * 16);
                 VkSpan s = vk_transient((uint64_t)l.w * l.h * 4, 16);
                 bool measure_decode = bench_on();
-                uint64_t decode_start = (texture_trace_on() || measure_decode) ? SDL_GetTicksNS() : 0;
+                uint64_t decode_start = SDL_GetTicksNS();
                 astc_decode_ldr(blocks, l.w, l.h, b->astc_bw, b->astc_bh, b->astc_srgb, s.ptr);
-                uint64_t decode_ns = decode_start ? SDL_GetTicksNS() - decode_start : 0;
+                uint64_t decode_ns = SDL_GetTicksNS() - decode_start;
+                frame_diag_texture_decode(decode_ns);
                 if (measure_decode) bench_record(BP_ASTC_NS, decode_ns);
                 VkBufferImageCopy rg = {.bufferOffset = s.off, .bufferRowLength = l.w, .bufferImageHeight = l.h,
                                         .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, il, layer, 1},
@@ -1666,7 +1670,7 @@ static bool upload_texture_impl(NvnTexture *t, TexBackend *b, bool for_rt_load) 
                 else tegra_deswizzle(src, blocks, l.wb, l.hb, 1, bsize, l.block_height_log2, l.block_depth_log2);
                 if (b->tp > 0 && layer == 0) texpatch_apply(b->tp - 1, lv, blocks, l.w, l.h, l.wb * bsize);
                 uint64_t decode_ns = 0;
-                uint64_t out_size = bc_upload_blocks(cb, b, blocks, l.wb, l.hb, bsize, il, layer, 0, texture_trace_on() ? &decode_ns : NULL);
+                uint64_t out_size = bc_upload_blocks(cb, b, blocks, l.wb, l.hb, bsize, il, layer, 0, &decode_ns);
                 texture_trace_record(TEX_TRACE_BC, (uint64_t)l.wb * l.hb * bsize, out_size, decode_ns);
                 if (texture_trace_on()) tt_note_upload(t, b, (uint64_t)l.wb * l.hb, (uint64_t)l.wb * l.hb * bsize, out_size, decode_ns);
                 continue;
@@ -1757,6 +1761,7 @@ static bool upload_texture_impl(NvnTexture *t, TexBackend *b, bool for_rt_load) 
                                    VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
     }
     bench_elapsed(BP_TEX_NS, bench_upload_start);
+    frame_diag_texture_upload(SDL_GetTicksNS() - diag_upload_start);
 #ifdef __ANDROID__
     // (low RAM: tex_discard) its guest bytes back to the OS: the whole pages inside it, once its
     // contents are in the image (the copies above took them). Not dynamic, linear, drawn-into or restyled ones.
@@ -2307,12 +2312,15 @@ static void bc_shadow_resolve(TexBackend *b) {
         uint64_t t1 = SDL_GetTicksNS();
         cb = vk_cmd();
         uint64_t bench_up_t = bench_clock();
+        uint64_t diag_up_t = SDL_GetTicksNS();
         for (uint32_t i = 0; i < n; i++) {
             const VkBufferImageCopy *r = &rg[i];
+            uint64_t decode_ns = 0;
             bc_upload_blocks(cb, b, (const uint8_t *)rb.ptr + (r->bufferOffset - rb.off), r->imageExtent.width,
                              r->imageExtent.height, s->bsize, r->imageSubresource.mipLevel,
-                             r->imageSubresource.baseArrayLayer, (uint32_t)r->imageOffset.z, NULL);
+                             r->imageSubresource.baseArrayLayer, (uint32_t)r->imageOffset.z, &decode_ns);
         }
+        frame_diag_texture_upload(SDL_GetTicksNS() - diag_up_t);
         bench_io_done(BP_TEX_NS, BP_TEX_BYTES, bench_up_t, total);
         vk_full_barrier(cb);
         // (each decode: the GPU waited for - the render thread blocked - and the CPU's decode; the first 8, then every 64th)

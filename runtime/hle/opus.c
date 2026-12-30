@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "../hle.h"
+#include "../audio_tap.h"
 
 static uint64_t sw_call(Cpu *c, uint64_t fn) {
     guest_call(c, fn);
@@ -38,6 +39,7 @@ HLE_FUNC("_ZNK2nn5codec19HardwareOpusDecoder17GetWorkBufferSizeEii", hwopus_work
 HLE_FUNC("_ZN2nn5codec19HardwareOpusDecoder10InitializeEiiPvm", hwopus_init) {
     uint64_t self = c->x[0], sr = c->x[1], ch = c->x[2], wb = c->x[3], wbs = c->x[4];
     uint64_t r = sw_call(c, guest_sym("_ZN2nn5codec11OpusDecoder10InitializeEiiPvm"));
+    if ((int32_t)r == 0) audio_tap_opus_register(self, (uint32_t)sr, (uint32_t)ch);
     static int logged;
     if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 4 || (int32_t)r != 0)
         LOG("[opus] HardwareOpusDecoder::Initialize(%p, sr=%u, ch=%u, work=%p, size=%llu) -> %llu (software decoder)\n",
@@ -56,9 +58,10 @@ HLE_FUNC("_ZN2nn5codec19HardwareOpusDecoder17DecodeInterleavedEPmPiPsmPKvm", hwo
     uint64_t r = sw_call(c, guest_sym("_ZN2nn5codec11OpusDecoder17DecodeInterleavedEPmPiPsmPKvm"));
     if ((int32_t)r == 0) {
         uint32_t n = __atomic_add_fetch(&ok, 1, __ATOMIC_RELAXED);
+        uint32_t samples = out_samples ? *(uint32_t *)(uintptr_t)out_samples : 0;
+        if (samples && pcm) audio_tap_opus(self, (const void *)(uintptr_t)pcm, samples, cap);
         if (idx < 2 || (n & 0x3ff) == 0) {
             uint64_t used = out_bytes ? *(uint64_t *)(uintptr_t)out_bytes : 0;
-            uint32_t samples = out_samples ? *(uint32_t *)(uintptr_t)out_samples : 0;
             uint32_t hdr0 = 0, hdr1 = 0;
             if (in && in_size >= 8) {
                 const uint8_t *h = (const uint8_t *)(uintptr_t)in;
