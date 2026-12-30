@@ -446,7 +446,7 @@ nouveau stub ; aucun allocateur ni `free` n'est modifié.
   `super.setOrientationBis(w, h, resizable, "LandscapeLeft LandscapeRight")`.
 - Le manifest garde `sensorLandscape` + `configChanges` sur `.GameActivity`.
 
-### Point 4 : audit des réglages du menu (le bouton "Paramètres" existe déjà on l'écran d'accueil)
+### Point 4 : audit des réglages du menu (le bouton "Paramètres" existe déjà sur l'écran d'accueil)
 
 | Réglage | Lu ? | Effet ? |
 | --- | --- | --- |
@@ -459,7 +459,7 @@ Aucun réglage retiré : tous sont lus et ont un effet. Le bouton "Paramètres" 
 
 ### Point 5 (suite) : simulation à 60 fps, seule l'affichage suit le réglage
 
-- `runtime/framepace.c` : nouvelles helpers `framepace_sim_target()` (retourne 60) et `framepace_sim_period_ns()` (1/60 s),
+- `runtime/framepace.c` : nouvelles fonctions `framepace_sim_target()` (retourne 60) et `framepace_sim_period_ns()` (1/60 s),
   déclarées dans `runtime/framepace.h`.
 - `rt_vfr_update` et `framepace_presented` utilisent la période/cible de la simulation (60 fps) au lieu de
   `framepace_period_ns()` / `framepace_target()` : la vitesse du jeu est identique à 30 et à 60.
