@@ -165,3 +165,79 @@ Source brute : export `rayman_logcat.txt` (lignes 28314 à 28323), pas le rappor
   les patchs de traduction TLS (free-list) ne s'appliquent pas. Le port (gen.py) sélectionne
   les patchs par `patches_for(nso.build_id)` : aucun patch n'est inséré pour ce dump.
 
+## 2026-12-30 — qualification des 7 patchs `c45906` et stub `movie::` 1.2
+
+### Les 7 patchs de `c45906eca35a95e6a260b2f369cf07a3` : diagnostics uniquement
+
+Tous les patchs de `tools/patches.py` sont des patches de **diagnostic** (observation seule),
+gate sur le build `c45906...` ; aucun n'est un correctif et aucun n'est nécessaire ni porté
+sur le main 1.2 (`f466da1d...`) sans preuve :
+
+1. `0x7000a0a150` `_tls_check_slot` : appelle `kernel_tls_check_slot(c, "0xa0a150")` avant
+   le `ldr x8, [x19]` d'origine, conservé. Signale un slot TLS suspect ; ne change pas le
+   comportement.
+2. `0x7000a0a158` `_tls_check_head` : appelle `kernel_tls_check_head(c, "0xa0a158")` et
+   `rt_tls_write_watch(c)` avant le `ldr x9, [x8]` d'origine, conservé. Observation.
+3. `0x7000a0adf4` `_tls_free_adf4` : `rt_tls_free_pre(..., "0xa0adf4", ...)` avant le
+   `ldr x8, [x21]` d'origine (journalisation free-list classe 46).
+4. `0x7000a0b018` `_tls_free_b018` : même journalisation avant `ldr x8, [x20]` à `0xa0b018`.
+5. `0x7000a0b0a8` `_tls_free_b0a8` : même journalisation avant `ldr x8, [x20]` à `0xa0b0a8`.
+6. `0x7000a0b1a0` `_tls_free_b1a0` : même journalisation avant `ldr x8, [x21]` à `0xa0b1a0`.
+7. `0x7000823f88` `_tls_post_9f1c24` : `rt_tls_9f1c24_post(c)` puis `ldr x20, [x19, #136]`
+   d'origine, conservé. Journalise l'état au retour de `9f1c24`.
+
+Aucune de ces adresses n'a été reportée sur 1.2 : `patches_for("f466da1d713533c2e75f8d19d31909b6")`
+renvoie `{}` et `tools/gen.py` n'insère rien. Le crash à corriger ici est différent : le
+main 1.2 importe `movie::` depuis `subsdk3` absent du chargement (`runtime/loader.c` ne charge
+que `exefs/main` et `exefs/sdk`). Les 22 imports `movie::` du main 1.2 sont couverts par le
+nouveau stub ; aucun allocateur ni `free` n'est modifié.
+
+### Stub `runtime/hle/movie_stub.c` (sans FFmpeg)
+
+- **Cause du crash** : `f_1009f08fc` (`lr=1009f09c8`) appelle le slot 3 (SetDataSource) de
+  l'extracteur `movie::` après `ExtractorCtor` ; l'import manquant menait à l'adresse 0.
+- **Compilation** : `runtime/hle/movie_stub.c` est ajouté à `RT_HLE_C` dans
+  `runtime/CMakeLists.txt` ; `runtime/hle/movie.c` reste exclu (FFmpeg absent, `LARECOMP_NO_FFMPEG`).
+- **API couverte** : les 22 imports `movie::` du main 1.2 (ExtractorCtor, DecoderCtor,
+  MediaData/Buffer + méthodes, CreateVp8/Vp9/H264, SetAllocator, helpers H264). Vtable
+  Extractor 16 slots et Decoder 19 slots conformes aux SDK 2017 utilisés par le main.
+- **Contrat du chemin film** : une piste vidéo synthétique `video/avc` 1280x720 / 30 fps
+  (`stride` aligné 256, `crop` pleine image) ; `Extractor::Read` échoue immédiatement
+  (`size=0`), ce que le jeu convertit en `flags=4` (`MOVIE_EOS`) dans
+  `SendInputBufferForDecode`. Une fois l'EOS vidéo traité par `AcquireOutputBufferIndex`
+  (`flags=4`), `f_9f1e38` libère le buffer, pose `[player+0x6e1]=1` ; `f_9f1558` voit
+  l'EOS audio (déjà à 1 sans piste audio) et vidéo, puis `f_9f1258` arrête et détruit
+  proprement extracteur/décodeur.
+- **Événements** : `Start` signale l'événement 2 (format de sortie) pour la vidéo ; le
+  handler `f_9f1ee4` appelle `GetOutputFormat` (largeur/hauteur/stride/crop), ce qui alloue
+  les 4 textures NVN via `f_9f2554`/`f_9f23a8`. Pour que `Stop` (`f_9f28c8`) ne déréférence
+  jamais des textures NULL, l'événement 0 (entrée disponible) est différé et n'est signalé
+  qu'à la fin de `GetOutputFormat`, une fois le handler 2 en cours : l'event thread traite
+  donc ev2 avant ev0, puis la chaîne EOS → ev1. L'événement 3 (erreur) n'est jamais signalé
+  et ev0 ne l'est plus après l'EOS. `Stop` efface les 4 événements et n'émet plus de signal.
+- **Durée de vie** : les `StubDecoder` ne sont pas libérés par le destructeur (l'event thread
+  du jeu n'est pas joint par `Stop`) ; ils restent dans une liste libérée à `RT_ON_RESET`.
+  Les buffers/MediaData suivent le modèle « handle 8 octets » de `movie.c` (état hôte
+  pointé par le premier mot de l'objet invité).
+- **Journalisation** : préfixe `[movie]` (SetDataSource, création/config/start/EOS/stop,
+  budget atomique de 16 lignes détaillées pour éviter la boucle du film au titre). L'export
+  de `MainActivity.kt` conserve toutes les lignes `[movie]` dans une section
+  `===== MOVIE =====` (en plus de crash, `[twatch]` et `[fs-open]`).
+- **Appli** : `GameDir.java` lit l'en-tête NSO `exefs/main` (`0x60` octets, `NSO0`) et expose
+  `inspectMain`/`inspectMainFile` avec `MainInfo` : `buildId` (8 octets, 0x40..0x47),
+  `fullBuildId` (32 octets, 0x40..0x5f), `version`, `versionLabel`, `known`,
+  `detectedLine` et `warning`. La table `KNOWN_BUILDS` reprend exactement `k_builds` de
+  `runtime/loader.c` : `2094f152836683a3`=1.0.0, `8e9978d50bdd20b4`=1.6.0,
+  `de0b6ac4efc1dda7`=1.8.2, `cd57b23fa4bbad65`=1.9.0. Le build 1.2
+  `f466da1d713533c2` donne « Version du main détectée : inconnue (build f466da1d713533c2) »
+  et un avertissement explicite. L'écran Réglages affiche cette ligne sous le dossier du jeu
+  et, si le build est inconnu (ou le main illisible), l'avertissement en `Palette.Danger`.
+- **Tests** : `tests/test_game_dir_choice.py` (lecture NSO/build id/table alignée sur
+  `loader.c`, affichage version + avertissement), `tests/test_patches.py` (7 patchs
+  diagnostics, `{}` pour le build 1.2), `tests/test_runtime_contracts.py` (stub compilé sans
+  FFmpeg, 22 imports, vtables 16/19, EOS flags=4, ev2 avant ev0, jamais ev3, rétention
+  jusqu'au reset, logs bornés, export `[movie]`).
+- **Reste à vérifier sur appareil** : pas d'ADB ici ; le prochain lancement doit montrer
+  les lignes `[movie]` et l'absence du crash `f_1009f08fc`, puis passer l'écran titre sans
+  erreur NVN/Stop.
+

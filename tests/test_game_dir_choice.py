@@ -8,6 +8,7 @@ utilisation partout (construction, lancement).
 
 from __future__ import annotations
 
+import re
 import unittest
 from pathlib import Path
 
@@ -111,6 +112,51 @@ class GameDirChoiceTests(unittest.TestCase):
         self.assertIn("::chooseGameDir", text)
         self.assertIn("Screens.buildView(", text)
         self.assertIn("::chooseGameDir", text)
+
+    def test_game_dir_reads_main_build_id_and_known_versions(self) -> None:
+        text = read(GAME_DIR)
+        self.assertIn("NSO_HEADER_SIZE = 0x60", text)
+        self.assertIn("System.arraycopy(header, 0x40, full, 0, full.length)", text)
+        self.assertIn("System.arraycopy(header, 0x40, id8, 0, id8.length)", text)
+        for literal in (
+            "public static MainInfo inspectMain(String path)",
+            "public static MainInfo inspectMainFile(File mainFile)",
+            "public final boolean valid",
+            "public final String buildId",
+            "public final String fullBuildId",
+            "public final int version",
+            "public final String versionLabel",
+            "public final boolean known",
+            "public final String detectedLine",
+            "public final String warning",
+        ):
+            self.assertIn(literal, text, f"absent de GameDir.java : {literal}")
+        # La ligne « illisible » et l'avertissement de build inconnu sont explicites.
+        self.assertIn("Version du main détectée : inconnue (build ", text)
+        self.assertIn("Version du main détectée : illisible", text)
+        self.assertIn("Avertissement", text)
+        self.assertIn("known=false", text)
+        self.assertIn('new MainInfo(true, buildId, fullBuildId, 0, "inconnue", false, line, warning)', text)
+
+    def test_known_builds_match_runtime_loader_table(self) -> None:
+        loader = read(REPO_ROOT / "runtime" / "loader.c")
+        rows = re.findall(r"\{\{((?:0x[0-9a-f]{2}, ){7}0x[0-9a-f]{2})\}, (\d+)\}", loader)
+        self.assertEqual(len(rows), 4, "table k_builds de loader.c introuvable")
+        text = read(GAME_DIR)
+        for raw, version in rows:
+            build_id = "".join(f"{int(b, 16):02x}" for b in raw.split(", "))
+            self.assertIn(f'new KnownBuild("{build_id}", {version},', text)
+
+    def test_settings_displays_main_version_and_unknown_warning(self) -> None:
+        text = read(SCREENS)
+        self.assertIn('const val GameDirMainVersion = "Version du main détectée"', text)
+        self.assertIn("const val GameDirMainUnknownWarning =", text)
+        self.assertIn("val gameDir = GameDir.get(activity)", text)
+        self.assertIn("val mainInfo = GameDir.inspectMain(gameDir)", text)
+        self.assertIn("mainInfo.detectedLine", text)
+        self.assertIn("if (!mainInfo.known)", text)
+        self.assertIn("mainInfo.warning.ifEmpty { Copy.GameDirMainUnknownWarning }", text)
+        self.assertIn("Palette.Danger", text)
 
 
 if __name__ == "__main__":

@@ -37,6 +37,10 @@ class PatchTests(unittest.TestCase):
         )
         self.assertEqual(patches.patches_for("00000000000000000000000000000000"), {})
         self.assertEqual(patches.patches_for(""), {})
+        # Main 1.2 du dump (build id NSO f466da1d...) : aucun des 7 patchs n'est appliqué.
+        self.assertEqual(len(patches.PATCHES_RAYMAN_1_0_0), 7)
+        self.assertEqual(patches.patches_for("f466da1d713533c2e75f8d19d31909b6"), {})
+        self.assertEqual(patches.patches_for("f466da1d713533c2"), {})
 
     def test_tls_patches_call_runtime_then_keep_original_loads(self) -> None:
         gen = FakeGen(self.BUILD, {0xa0a150: 0xf9400268, 0xa0a158: 0xf9400109})

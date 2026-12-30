@@ -259,6 +259,117 @@ class ExportTwatchTests(unittest.TestCase):
         self.assertIn('writer.write("\\n===== FS OPEN =====\\n")', main)
         self.assertIn("for (l in fsOpenLines) writer.write(l + \"\\n\")", main)
 
+    def test_export_keeps_movie_lines(self) -> None:
+        main = read(REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "raylegends" / "beta" / "MainActivity.kt")
+        self.assertIn("val movieLines = mutableListOf<String>()", main)
+        self.assertIn('if (line.trim().startsWith("[movie]")) movieLines.add(line)', main)
+        self.assertIn('writer.write("\\n===== MOVIE =====\\n")', main)
+        self.assertIn("for (l in movieLines) writer.write(l + \"\\n\")", main)
+
+
+class MovieStubContractTests(unittest.TestCase):
+    """Stub movie:: 2017 pour le main 1.2 : EOS propre et événements dans l'ordre attendu."""
+
+    IMPORTS = (
+        "_ZN5movie12SetAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_",
+        "_ZN5movie33CreateVp8DecoderConfigurationDataEiiiPNS_9MediaDataE",
+        "_ZN5movie33CreateVp9DecoderConfigurationDataEiiiPNS_9MediaDataE",
+        "_ZN5movie34CreateH264DecoderConfigurationDataEPKhmS1_mPNS_9MediaDataE",
+        "_ZN5movie6Buffer4BaseEv",
+        "_ZN5movie6Buffer4SizeEv",
+        "_ZN5movie6Buffer6OffsetEv",
+        "_ZN5movie6Buffer8CapacityEv",
+        "_ZN5movie6BufferC1Ev",
+        "_ZN5movie6BufferD1Ev",
+        "_ZN5movie7DecoderC1ENS_11DecoderTypeENS_19DecoderOutputFormatE",
+        "_ZN5movie9ExtractorC1ENS_13ContainerTypeE",
+        "_ZN5movie9MediaData5ClearEv",
+        "_ZN5movie9MediaDataC1Ev",
+        "_ZN5movie9MediaDataD1Ev",
+        "_ZNK5movie9MediaData10FindStringEPKcPS2_",
+        "_ZNK5movie9MediaData8FindRectEPKcPiS3_S3_S3_",
+        "_ZNK5movie9MediaData9FindInt32EPKcPi",
+        "_ZN5movie6Buffer18SetDataAndCapacityEPvm",
+        "_ZN5movie6Buffer8SetRangeEii",
+        "_ZN5movie37GetH264NalUnitStartPositionAndNalSizeEPPhPmS1_S2_",
+        "_ZN5movie37GetH264PropertiresFromSeqParamSetDataEPKhmPiS2_Pd",
+    )
+
+    def test_movie_stub_compiled_without_ffmpeg(self) -> None:
+        cmake = read(REPO_ROOT / "runtime" / "CMakeLists.txt")
+        hle = cmake[cmake.index("set(RT_HLE_C"):]
+        hle = hle[:hle.index(")")]
+        self.assertIn("${R}/runtime/hle/movie_stub.c", hle)
+        self.assertNotIn("runtime/hle/movie.c", hle)
+        src = read(REPO_ROOT / "runtime" / "hle" / "movie_stub.c")
+        self.assertNotIn("#include <libav", src)
+        self.assertNotIn("avformat_", src)
+
+    def test_movie_stub_covers_all_1_2_movie_imports(self) -> None:
+        src = read(REPO_ROOT / "runtime" / "hle" / "movie_stub.c")
+        self.assertEqual(len(self.IMPORTS), 22)
+        for sym in self.IMPORTS:
+            self.assertIn(f'HLE_FUNC("{sym}"', src)
+
+    def test_vtables_have_extractor_16_and_decoder_19_slots(self) -> None:
+        src = read(REPO_ROOT / "runtime" / "hle" / "movie_stub.c")
+        self.assertIn("HostFn f[16]", src)
+        self.assertIn("HostFn f[19]", src)
+        self.assertIn("ex_set_path, ex_set_mem, ex_track_count, ex_track_config,", src)
+        self.assertIn("ex_select_track, stub_zero_slot, ex_seek, ex_sample_track, ex_read, ex_advance,", src)
+        self.assertIn(
+            "dec_configure, dec_register_events, dec_get_output_format,",
+            src,
+        )
+        self.assertIn("dec_start, dec_stop, stub_zero_slot, stub_zero_slot, dec_acquire_input,", src)
+        self.assertIn("dec_acquire_output, dec_get_output_buffer,", src)
+        self.assertIn("dec_get_output_buffer_size, dec_release_output, stub_zero_slot, stub_zero_slot,", src)
+        self.assertIn("dec_get_output_buffer_format};", src)
+
+    def test_eos_contract_and_event_order(self) -> None:
+        src = read(REPO_ROOT / "runtime" / "hle" / "movie_stub.c")
+        self.assertIn("#define MOVIE_EOS 4u", src)
+        # One synthetic video track, Read fails -> the game sets flags=4 (EOS).
+        self.assertIn('md_set_str(m, "mime", "video/avc")', src)
+        self.assertIn("c->x[0] = 1;", src)
+        self.assertIn("flags & MOVIE_EOS", src)
+        # Video: Start signals event 2 only; event 0 is deferred to GetOutputFormat (called by
+        # the event 2 handler before it allocates the NVN textures).
+        start = src[src.index("static void dec_start("):src.index("static void dec_stop(")]
+        self.assertIn("d->ev0_signaled = !video;", start)
+        self.assertIn("ev0 = video ? 0 : d->events[0];", start)
+        self.assertIn("ev2 = video ? d->events[2] : 0;", start)
+        fmt = src[src.index("static void dec_get_output_format("):src.index("static void dec_get_output_buffer_format(")]
+        self.assertIn("if (d && d->video && d->started && !d->stopped && !d->ev0_signaled)", fmt)
+        self.assertIn("if (ev0) signal_event(c, ev0);", fmt)
+        self.assertIn('md_set_rect(m, "crop", 0, 0, d->width - 1, d->height - 1);', src)
+        # Event 3 (error) is never signalled; event 0 is not re-signalled after EOS.
+        self.assertNotIn("events[3]", src.replace("sizeof d->events", ""))
+        send = src[src.index("static void dec_send_input("):src.index("static void dec_acquire_output(")]
+        self.assertIn("!d->eos_queued && !d->out_delivered", send)
+        self.assertNotIn("events[0]", send)
+        self.assertIn("signal_event(c, ev1);", send)
+
+    def test_stop_clears_events_and_decoder_stays_allocated_until_reset(self) -> None:
+        src = read(REPO_ROOT / "runtime" / "hle" / "movie_stub.c")
+        stop = src[src.index("static void dec_stop("):src.index("static void dec_acquire_input(")]
+        self.assertIn("d->stopped = true;", stop)
+        self.assertIn("clear_event(c, ev[i]);", stop)
+        dtor = src[src.index("static void dec_dtor("):src.index("static void dec_configure(")]
+        self.assertIn("d stays allocated until the reboot", dtor)
+        self.assertNotIn("free(d);", dtor)
+        reset = src[src.index("RT_ON_RESET(movie_stub_reset)"):]
+        self.assertIn("free(d);", reset)
+        self.assertIn("g_decoders = NULL;", reset)
+
+    def test_movie_logs_are_bounded_and_prefixed(self) -> None:
+        src = read(REPO_ROOT / "runtime" / "hle" / "movie_stub.c")
+        self.assertIn('"[movie] ', src)
+        self.assertIn("static int g_log_budget = 16;", src)
+        self.assertIn("__atomic_load_n(&g_log_budget, __ATOMIC_RELAXED)", src)
+        self.assertIn("__atomic_fetch_sub(&g_log_budget, 1, __ATOMIC_RELAXED)", src)
+        self.assertIn("__atomic_store_n(&g_log_budget, 16, __ATOMIC_RELAXED);", src)
+
 
 class FsOpenFileDiagnosticsTests(unittest.TestCase):
     def test_openfile_wrapper_is_compiled_and_forwards_to_sdk(self) -> None:

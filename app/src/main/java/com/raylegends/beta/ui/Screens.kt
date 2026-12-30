@@ -92,6 +92,9 @@ object Copy {
     const val GameDirChoose = "Choisir le dossier du jeu"
     const val GameDirCurrent = "Dossier du jeu :"
     const val GameDirDesc = "Le dossier doit contenir exefs/main et romfs/."
+    const val GameDirMainVersion = "Version du main détectée"
+    const val GameDirMainUnknownWarning =
+        "Avertissement : main non reconnu par le runtime ; cette version du jeu n'est pas prise en charge."
 
     const val DiagnosticExit = "Quitter le diagnostic"
     const val DiagnosticExport = "Exporter"
@@ -793,9 +796,11 @@ object Screens {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = ui.dp(8f) },
         )
+        val gameDir = GameDir.get(activity)
+        val mainInfo = GameDir.inspectMain(gameDir)
         card.addView(
             UiKit.text(
-                activity, ui, Copy.GameDirCurrent + " " + GameDir.get(activity), 10f, Palette.TextMuted,
+                activity, ui, Copy.GameDirCurrent + " " + gameDir, 10f, Palette.TextMuted,
             ).apply {
                 setLineSpacing(0f, 1.20f)
             },
@@ -804,6 +809,30 @@ object Screens {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = ui.dp(8f) },
         )
+        card.addView(
+            UiKit.text(
+                activity, ui, mainInfo.detectedLine, 10f,
+                if (mainInfo.known) Palette.TextMuted else Palette.Danger,
+            ).apply {
+                setLineSpacing(0f, 1.20f)
+            },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(4f) },
+        )
+        if (!mainInfo.known) {
+            val warning = mainInfo.warning.ifEmpty { Copy.GameDirMainUnknownWarning }
+            card.addView(
+                UiKit.text(activity, ui, warning, 10f, Palette.Danger).apply {
+                    setLineSpacing(0f, 1.20f)
+                },
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = ui.dp(4f) },
+            )
+        }
         card.addView(
             GlowButton(activity, Copy.GameDirChoose, Glyph.NEXT, ButtonStyle.SECONDARY, onChooseGameDir),
             LinearLayout.LayoutParams(
