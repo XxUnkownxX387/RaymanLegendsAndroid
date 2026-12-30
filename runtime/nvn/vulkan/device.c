@@ -1293,8 +1293,8 @@ static VkPresentModeKHR present_mode(void) {
 }
 
 #ifdef __ANDROID__
-static _Atomic bool surface_lost;  // (android_surface_ready makes the surface and swapchain again at the next frame)
-static _Atomic bool g_surface_dirty;  // set by the window-surface event watch; consumed by android_surface_ready
+static bool surface_lost;  // (android_surface_ready makes the surface and swapchain again at the next frame; __atomic_*)
+static bool g_surface_dirty;  // set by the window-surface event watch; consumed by android_surface_ready (__atomic_*)
 
 // The surface went away under a swapchain being made (back from the background with the new window at the old one's
 // address, so it looked unchanged: issue #108's FATAL): no swapchain now; the next frame makes the surface again.
@@ -1622,8 +1622,8 @@ static bool android_surface_ready(void) {  // false: no window to draw into now
     // A window surface change (rotation, resize, display change, background/foreground) invalidates the
     // current surface and swapchain: the next frame makes the surface and swapchain again for the
     // current window (same ANativeWindow pointer).
-    if (atomic_load_explicit(&g_surface_dirty, memory_order_acquire)) {
-        atomic_store_explicit(&g_surface_dirty, false, memory_order_relaxed);
+    if (__atomic_load_n(&g_surface_dirty, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&g_surface_dirty, 0, __ATOMIC_RELAXED);
         LOG("[vk] window surface invalidated (rotation/resize/background): made again\n");
         __atomic_store_n(&surface_lost, 1, __ATOMIC_RELEASE);
     }

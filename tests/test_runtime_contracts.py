@@ -679,18 +679,27 @@ class RotationSurfaceTests(unittest.TestCase):
     def test_device_invalidates_the_window_surface_on_rotation_resize_background(self) -> None:
         dev = read(REPO_ROOT / "runtime" / "nvn" / "vulkan" / "device.c")
         for token in (
-            "static _Atomic bool g_surface_dirty;",
+            "static bool g_surface_dirty;  // set by the window-surface event watch; consumed by android_surface_ready (__atomic_*)",
             "static bool SDLCALL surface_dirty_watch(void *user, SDL_Event *e)",
             "case SDL_EVENT_WINDOW_RESIZED:",
             "case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:",
             "case SDL_EVENT_WINDOW_DISPLAY_CHANGED:",
             "case SDL_EVENT_DISPLAY_ORIENTATION:",
             "SDL_AddEventWatch(surface_dirty_watch, NULL);",
-            "static _Atomic bool surface_lost;",
+            "static bool surface_lost;  // (android_surface_ready makes the surface and swapchain again at the next frame; __atomic_*)",
             "window surface invalidated (rotation/resize/background): made again",
-            "if (atomic_load_explicit(&g_surface_dirty, memory_order_acquire))",
+            "if (__atomic_load_n(&g_surface_dirty, __ATOMIC_ACQUIRE)) {",
+            "__atomic_store_n(&g_surface_dirty, 0, __ATOMIC_RELAXED);",
         ):
             self.assertIn(token, dev)
+        # surface_lost et g_surface_dirty utilisent seulement __atomic_* (pas de
+        # melange avec atomic_load_explicit/atomic_store_explicit ni _Atomic bool).
+        surface = dev[dev.index("static bool surface_lost;"):dev.index("void ui_window_init(void)")]
+        self.assertNotIn("atomic_load_explicit(&surface_lost", surface)
+        self.assertNotIn("atomic_store_explicit(&surface_lost", surface)
+        self.assertNotIn("atomic_load_explicit(&g_surface_dirty", surface)
+        self.assertNotIn("atomic_store_explicit(&g_surface_dirty", surface)
+        self.assertNotIn("_Atomic bool surface_lost", dev)
 
 
 if __name__ == "__main__":
