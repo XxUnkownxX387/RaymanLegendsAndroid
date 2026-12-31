@@ -166,7 +166,7 @@ public class GameDir {
      * Lit exefs/main dans le dossier donné et identifie la version du main à partir
      * des 8 premiers octets du build id (0x40..0x47), comme runtime/loader.c. Le
      * build id complet (32 octets, 0x40..0x5f) est aussi exposé. Si le build n'est
-     * pas reconnu, known=false et warning contient un avertissement explicite.
+     * pas reconnu, known=false et seul le build id est affiché.
      */
     public static MainInfo inspectMain(String path) {
         if (path == null || path.trim().isEmpty()) return invalidMainInfo();
@@ -189,10 +189,8 @@ public class GameDir {
                         known.label, true, line, "");
             }
         }
-        String line = "Version du main détectée : inconnue (build " + buildId + ")";
-        String warning = "Avertissement : main non reconnu (" + buildId
-                + "). Le runtime ne connaît pas cette version du jeu.";
-        return new MainInfo(true, buildId, fullBuildId, 0, "inconnue", false, line, warning);
+        String line = "Version du main détectée : build " + buildId;
+        return new MainInfo(true, buildId, fullBuildId, 0, "", false, line, "");
     }
 
     private static MainInfo invalidMainInfo() {

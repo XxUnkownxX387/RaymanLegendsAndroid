@@ -32,9 +32,13 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import java.io.File
 import java.io.FileWriter
+import java.io.RandomAccessFile
+import org.json.JSONArray
+import org.json.JSONObject
 import com.raylegends.beta.ui.ArtworkBackdropView
 import com.raylegends.beta.ui.BuildView
 import com.raylegends.beta.ui.Copy
+import com.raylegends.beta.ui.LauncherHost
 import com.raylegends.beta.ui.LauncherWebView
 import com.raylegends.beta.ui.Palette
 import com.raylegends.beta.ui.Screen
@@ -50,7 +54,7 @@ import com.raylegends.beta.ui.Ui
  *   le pont JNI existant (`nativeStart` / `nativeStop`) reste déclaré sans changer
  *   `librl_runtime.so`.
  */
-class MainActivity : Activity() {
+class MainActivity : Activity(), LauncherHost {
 
     private lateinit var ui: Ui
     private lateinit var store: SettingsStore
@@ -59,6 +63,7 @@ class MainActivity : Activity() {
 
     private var currentView: View? = null
     private var launcherView: LauncherWebView? = null
+    @Volatile private var immersive = true
     private var currentScreen: Screen = Screen.HOME
     private val history = ArrayDeque<Screen>()
     private var buildView: BuildView? = null
@@ -148,10 +153,7 @@ class MainActivity : Activity() {
             Screen.DIAGNOSTIC -> 0f
         }
         val next = when (target) {
-            Screen.HOME -> launcherView ?: LauncherWebView(
-                this,
-                onLegacy = { show(Screen.LEGACY_HOME) },
-            ).also { launcherView = it }
+            Screen.HOME -> launcherView ?: LauncherWebView(this, this).also { launcherView = it }
             Screen.LEGACY_HOME -> Screens.home(
                 this, ui, versionLine, store.animations,
                 ::openGame, ::openSettings, ::openDiagnostic, ::quit,
@@ -316,24 +318,24 @@ class MainActivity : Activity() {
     }
 
     private fun exportDiagnosticLog() {
-        try {
+        val message = exportDiagnosticLogToFile()
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun exportDiagnosticLogToFile(): String {
+        return try {
             exportDiagnosticLogImpl()
         } catch (t: Throwable) {
             recordJavaException(t)
-            Toast.makeText(this, "Erreur pendant l'export : " + t.message, Toast.LENGTH_SHORT).show()
+            "Erreur pendant l'export : " + t.message
         }
     }
 
-    private fun exportDiagnosticLogImpl() {
+    private fun exportDiagnosticLogImpl(): String {
         val src = diagnosticLogPaths().firstOrNull { it.isFile }
-        if (src == null) {
-            Toast.makeText(this, "Journal introuvable.", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val external = Environment.getExternalStorageDirectory() ?: run {
-            Toast.makeText(this, "Stockage externe indisponible.", Toast.LENGTH_SHORT).show()
-            return
-        }
+        if (src == null) return "Journal introuvable."
+        val external = Environment.getExternalStorageDirectory()
+            ?: return "Stockage externe indisponible."
         val dir = File(external, "Download")
         if (!dir.isDirectory) dir.mkdirs()
         val dst = File(dir, "raylegends-export.txt")
@@ -383,7 +385,7 @@ class MainActivity : Activity() {
         writer.write("\n===== JAVA EXCEPTIONS =====\n")
         for (e in javaExceptions) writer.write(e + "\n")
         writer.close()
-        Toast.makeText(this, "Exporté : $dst", Toast.LENGTH_SHORT).show()
+        return "Exporté : $dst"
     }
 
     private fun copyBuildLog() {
@@ -431,6 +433,10 @@ class MainActivity : Activity() {
      * contenir exefs/main et romfs/ ; sinon, chaque élément manquant est affiché.
      */
     private fun chooseGameDir() {
+        chooseGameDirThen { refreshLauncher("dir") }
+    }
+
+    private fun chooseGameDirThen(onDone: () -> Unit) {
         val input = EditText(this)
         input.setText(GameDir.get(this))
         AlertDialog.Builder(this)
@@ -443,6 +449,7 @@ class MainActivity : Activity() {
                 if (problems.isEmpty()) {
                     GameDir.set(this, path)
                     Toast.makeText(this, "Dossier du jeu enregistré : $path", Toast.LENGTH_SHORT).show()
+                    onDone()
                 } else {
                     AlertDialog.Builder(this)
                         .setTitle("Dossier incomplet")
@@ -453,6 +460,69 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("Annuler") { dialog, _ -> dialog.dismiss() }
             .show()
+    }
+
+    // ------------------------------------------------------ Pont du lanceur WebView
+
+    override fun launcherOpenLegacy() = show(Screen.LEGACY_HOME)
+
+    override fun launcherPlay() = openGame()
+
+    override fun launcherVersionName(): String = versionName
+
+    override fun launcherVersionLine(): String = versionLine
+
+    override fun launcherGameDirInfo(): String {
+        val dir = GameDir.get(this)
+        val mainInfo = GameDir.inspectMain(dir)
+        val mainOk = mainInfo.valid && File(dir, "exefs/main").isFile
+        val romfsOk = File(dir, "romfs").isDirectory
+        val problems = GameDir.problems(dir)
+        return JSONObject()
+            .put("dir", dir)
+            .put("mainOk", mainOk)
+            .put("mainLine", mainInfo.detectedLine)
+            .put("romfsOk", romfsOk)
+            .put("ok", problems.isEmpty())
+            .put("problems", JSONArray(problems))
+            .toString()
+    }
+
+    override fun launcherChooseGameDir() {
+        chooseGameDirThen { refreshLauncher("dir") }
+    }
+
+    override fun launcherJournal(): String {
+        val path = diagnosticLogPaths().firstOrNull { it.isFile }
+        val lines = if (path != null) tailLines(path, 160) else emptyList()
+        return JSONObject()
+            .put("source", path?.absolutePath ?: "")
+            .put("lines", JSONArray(lines))
+            .toString()
+    }
+
+    private fun tailLines(file: File, maxLines: Int): List<String> {
+        val maxBytes = 64 * 1024
+        val length = file.length()
+        val start = maxOf(0L, length - maxBytes)
+        val bytes = ByteArray((length - start).toInt())
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(start)
+            raf.readFully(bytes)
+        }
+        val lines = String(bytes, Charsets.UTF_8).split('\n').map { it.trimEnd('\r') }
+        val sliced = if (start > 0 && lines.isNotEmpty()) lines.drop(1) else lines
+        return sliced.filter { it.isNotEmpty() }.takeLast(maxLines)
+    }
+
+    override fun launcherExportLog(): String = exportDiagnosticLogToFile()
+
+    override fun launcherIsFullscreen(): Boolean = immersive
+
+    override fun launcherSetFullscreen(on: Boolean) = applyImmersive(on)
+
+    private fun refreshLauncher(kind: String) {
+        launcherView?.evaluateJavascript("window.RL&&RL.refresh('$kind');", null)
     }
 
     private fun openDiagnostic() = show(Screen.DIAGNOSTIC)
@@ -568,13 +638,20 @@ class MainActivity : Activity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun hideSystemBars() {
+    private fun hideSystemBars() = applyImmersive(true)
+
+    private fun applyImmersive(hide: Boolean) {
+        immersive = hide
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.setDecorFitsSystemWindows(false)
             window.insetsController?.apply {
-                hide(WindowInsets.Type.systemBars())
-                systemBarsBehavior =
-                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                if (hide) {
+                    hide(WindowInsets.Type.systemBars())
+                    systemBarsBehavior =
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                } else {
+                    show(WindowInsets.Type.systemBars())
+                }
             }
         }
     }
@@ -594,12 +671,13 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (launcherView?.handleActivityResult(requestCode, resultCode, data) == true) return
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun onDestroy() {
-        launcherView?.let {
-            it.stopLoading()
-            it.removeJavascriptInterface("RayLegends")
-            it.destroy()
-        }
+        launcherView?.destroyLauncher()
         launcherView = null
         stopBuildPolling()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

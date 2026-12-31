@@ -29,7 +29,7 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
 .page{position:absolute;inset:0;background:linear-gradient(105deg,#101116f5 62%,#101116aa);padding:20px 28px;display:none}.page.open{display:block}
 .page h2{margin:0 0 14px 60px;font:italic 900 32px/44px Saira}
 .back{position:absolute;left:24px;top:20px;width:44px;height:44px;background:var(--a);color:var(--ink);font-size:20px;rotate:45deg}.back span{display:block;rotate:-45deg}
-#set{overflow:auto}.row{display:flex;justify-content:space-between;align-items:center;width:520px;height:52px;margin-bottom:8px;padding:0 18px;background:#ffffff12;border-left:4px solid var(--a);font-weight:600}
+#set,#dir,#log{overflow:auto}.row{display:flex;justify-content:space-between;align-items:center;width:520px;height:52px;margin-bottom:8px;padding:0 18px;background:#ffffff12;border-left:4px solid var(--a);font-weight:600}
 .row button{width:110px;height:36px;background:#ffffff22;border-radius:18px;transition:background .3s,color .3s}.row button.on{background:var(--a);color:var(--ink)}
 .add{height:52px;padding:0 24px;margin-right:10px;background:var(--paper);color:var(--ink);font-weight:900;border-radius:26px}
 .thumbs{display:flex;gap:10px;margin-top:20px}.thumbs i{width:130px;height:200px;background:center/cover;transform:skewX(-8deg);border:2px solid #fff}
@@ -107,7 +107,8 @@ body{overscroll-behavior:none}
 #app.g .page.open{animation:blade .55s var(--e)}@keyframes blade{from{clip-path:polygon(0 0,0 0,-25% 100%,-25% 100%)}to{clip-path:polygon(0 0,130% 0,105% 100%,-25% 100%)}}
 #app.g .page h2{margin:0 0 16px;font:italic 900 40px/40px Saira;text-transform:uppercase;border-bottom:1px solid #fff3;padding-bottom:8px}#app.g .page h2::before{content:'//  ';color:var(--a)}
 #app.g .back{left:auto;right:26px;top:22px;width:56px;height:34px;rotate:0deg;transform:skewX(-12deg)}#app.g .back span{rotate:0deg}
-#app.g #set.open,#app.g #dir.open,#app.g #log.open{display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;align-content:start}#app.g .page h2{grid-column:span 2}
+#app.g #set.open,#app.g #dir.open,#app.g #log.open{display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;align-content:start}
+#app.g #dirRows,#app.g #logRows,#app.g #logStatus,#app.g #setRows{grid-column:span 2}#app.g .page h2{grid-column:span 2}
 #app.g .row{width:auto;margin:0;height:52px;background:linear-gradient(90deg,#ffffff14,#0000);border-left:3px solid var(--a)}
 #app.g .row button,#app.g .add{border-radius:0;transform:skewX(-12deg)}#app.g .add{font-size:12px;height:40px;padding:0 14px;margin:0 6px 8px 0}
 #app.g .thumbs i{width:105px;height:160px}
@@ -316,6 +317,13 @@ body:has(#app.editing) #tests{display:none!important}
 #legacy{position:absolute;left:28px;bottom:16px;z-index:6;height:32px;padding:0 14px;border-radius:16px;background:#101116b8;border:1px solid #ffffff44;font:600 12px Saira;color:var(--paper)}
 #legacy:hover,#legacy:focus-visible{border-color:var(--a);color:var(--a)}
 #app.g #legacy{left:24px;bottom:14px}
+
+#dirRows .row .k{flex:0 0 auto;margin-right:12px}
+#dirRows .row .v,#logStatus{max-width:340px;text-align:right;overflow-wrap:anywhere}
+.good{color:var(--a)}.bad{color:#ff6b6b}
+#logStatus{display:block;font:600 12px/1.4 Saira;margin:0 0 10px;opacity:.85}
+#logRows{margin-top:12px}
+.logline{font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;padding:3px 0;color:#d7d9e0;border-bottom:1px solid #ffffff12}
 </style></head><body>
 <div id="app">
 <div class="layer" style="--d:-.5px"><div class="bg sky on"></div><div class="bg"></div><div class="bg"></div></div>
@@ -323,20 +331,19 @@ body:has(#app.editing) #tests{display:none!important}
 <div id="fx"><b></b><s></s></div><div class="shade"></div><div class="marq">MON PORTAGE ◆ MON PORTAGE ◆ MON PORTAGE ◆ MON PORTAGE ◆ </div>
 <section id="home">
 <div class="title in" style="--i:0"><b>Mon portage</b><span id="hello"></span></div>
-<div id="hero" class="in" style="--i:2"><img id="girl" alt="Personnage"></div><div id="say"></div><div id="news"><span>Nouveau : thèmes et musique dans les réglages ◆ Ajoutez votre personnage dans la Galerie ◆ Version 1.0.2 prête à jouer</span></div>
+<div id="hero" class="in" style="--i:2"><img id="girl" alt="Personnage"></div><div id="say"></div><div id="news"><span id="newsline">Nouveau : thèmes et musique dans les réglages ◆ Ajoutez votre personnage dans la Galerie ◆ Version … prête à jouer</span></div>
 <div id="clock" class="in" style="--i:5"></div>
 <div class="menu">
-<button class="tile play in" style="--i:1" id="play"><b>Jouer</b><small>Version 1.0.2</small></button>
+<button class="tile play in" style="--i:1" id="play"><b>Jouer</b><small id="ver">Version …</small></button>
 <button class="tile in" style="--i:2" data-p="gal"><b>Galerie</b><small>Vos images</small></button>
 <button class="tile in" style="--i:3" data-p="set"><b>Réglages</b><small>Image et son</small></button>
 <button class="tile in" style="--i:4" data-p="dir"><b>Dossier</b><small>Fichiers du jeu</small></button>
 <button class="tile in" style="--i:5" data-p="log"><b>Journal</b><small>Historique</small></button>
 </div></section>
 <section class="page" id="gal"><h2>Galerie</h2><button class="add" id="pick">Choisir jusqu’à 6 images</button><button class="add" id="reset">Fond d’origine</button><button class="add" id="pickh">Personnage</button> <button class="add" id="edit">Modifier</button> <button class="add" id="delh">Retirer le personnage</button><div class="thumbs" id="thumbs"></div></section>
-<section class="page" id="set"><h2>Réglages</h2><div class="row in" style="--i:2">Images par seconde<button>60</button></div><div class="row in" style="--i:3">Effets sonores<button class="on">Activé</button></div><div class="row in" style="--i:4">Ombres<button class="on">Activé</button></div><div class="row in" style="--i:5">Afficher les FPS<button>Désactivé</button></div><div class="row in" style="--i:6">Thème<button id="theme"></button></div><div class="row in" style="--i:7">Musique<button id="music">Désactivé</button></div><div class="row in" style="--i:8">Ma musique<button id="own">Choisir</button></div></section>
-<section class="page" id="dir"><h2>Dossier</h2><div class="row in" style="--i:2">data/<span>Présent</span></div><div class="row in" style="--i:3">audio/<span>Présent</span></div><div class="row in" style="--i:4">textures/<span>Présent</span></div><div class="row in" style="--i:5">config.ini<span>Présent</span></div></section>
-<section class="page" id="log"><h2>Journal</h2><div class="row in" style="--i:2">Lanceur ouvert<span>aujourd’hui</span></div></section>
-<div id="go"><span class="in" style="--i:0">C’est parti !</span><i></i><b id="pct">0 %</b><small id="tip"></small></div>
+<section class="page" id="set"><h2>Réglages</h2><div id="setRows"></div><div class="row in" style="--i:6">Thème<button id="theme"></button></div><div class="row in" style="--i:7">Musique<button id="music">Désactivé</button></div><div class="row in" style="--i:8">Ma musique<button id="own">Choisir</button></div></section>
+<section class="page" id="dir"><h2>Dossier</h2><div id="dirRows"></div><button class="add" id="chooseDir">Choisir le dossier du jeu</button></section>
+<section class="page" id="log"><h2>Journal</h2><button class="add" id="exportLog">Exporter le journal</button><div id="logStatus"></div><div id="logRows"></div></section>
 <div class="wipe" style="background:var(--a)"></div><div class="wipe" style="background:var(--paper)"></div><div class="wipe" style="background:var(--ink)"></div>
 <div id="boot"><s></s><s></s><div class="ui"><u></u><i></i><i></i><i></i><em></em><em></em><b>Mon portage</b><div class="bar"></div><p><span style="animation-delay:.6s">Alimentation… OK</span><span style="animation-delay:1.2s">Affichage… OK</span><span style="animation-delay:1.8s">Fichiers du jeu… OK</span><span style="animation-delay:2.4s">Système prêt</span></p></div></div>
 <div id="ed"></div><button id="full" style="position:absolute;right:16px;bottom:12px;z-index:5;height:40px;padding:0 16px;border-radius:20px;background:#101116cc;border:1px solid var(--a);font-weight:600">⛶ Plein écran</button>
@@ -443,7 +450,7 @@ addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('button'
  if(b.closest('.page')&&(b.textContent.trim()==='←'||/back|ret/i.test(b.className+b.id)))return sfx('back');
  const t=app.dataset.t;sfx('ui',app.classList.contains('vert')?'vert':app.classList.contains('bleu')?t:app.classList.contains('g')?'g':'');
  if(b.dataset.p)sfx('open')});
-let sound=true;
+let sound=true;try{sound=localStorage.getItem('sound')!=='0'}catch(e){}
 app.addEventListener('pointerdown',e=>{const r=app.getBoundingClientRect(),k=915/r.width,s=document.createElement('i');s.className='spark';s.style.left=(e.clientX-r.left)*k+'px';s.style.top=(e.clientY-r.top)*k+'px';app.append(s);s.animate([{scale:.2,opacity:1},{scale:1.8,opacity:0}],{duration:450,easing:'ease-out'}).onfinish=()=>s.remove();});
 for(let i=0;i<18;i++){const d=document.createElement('i');d.className='dot';d.style.cssText=`left:${i*137%915}px;bottom:-10px;animation-duration:${6+i%5}s;animation-delay:${i*.45}s`;$('home').before(d)}
 const tick=()=>$('clock').textContent=new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});tick();setInterval(tick,10000);
@@ -455,10 +462,9 @@ function wipe(swap){
  document.querySelectorAll('.wipe').forEach((w,i)=>w.animate(app.classList.contains('g')?['-30% 0,-30% 0,-60% 100%,-60% 100%','-30% 0,160% 0,130% 100%,-60% 100%','-30% 0,160% 0,130% 100%,-60% 100%','160% 0,160% 0,130% 100%,130% 100%'].map((c,k)=>({clipPath:`polygon(${c})`,offset:[0,.45,.55,1][k]})):[{transform:'translateX(-115%) skewX(-16deg)'},{transform:'translateX(0) skewX(-16deg)',offset:.45},{transform:'translateX(0) skewX(-16deg)',offset:.55},{transform:'translateX(115%) skewX(-16deg)'}],{duration:900,delay:i*70,easing:'cubic-bezier(.7,0,.3,1)'}));
  setTimeout(swap,520);setTimeout(()=>busy=false,1050);
 }
-const show=id=>wipe(()=>{document.querySelectorAll('.page').forEach(p=>p.classList.toggle('open',p.id===id));$('home').style.display=id?'none':''});
+const show=id=>wipe(()=>{document.querySelectorAll('.page').forEach(p=>p.classList.toggle('open',p.id===id));$('home').style.display=id?'none':'';if(id==='dir')loadDir();if(id==='log')loadLog();if(id==='set'&&window.RL&&window.RL.loadSet)window.RL.loadSet()});
 document.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>show(b.dataset.p));
 document.querySelectorAll('.page').forEach(p=>{const b=document.createElement('button');b.className='back';b.innerHTML='<span>←</span>';b.setAttribute('aria-label','Retour');b.onclick=()=>show('');p.append(b)});
-document.querySelectorAll('.row button').forEach(b=>b.onclick=()=>{if(b.parentNode.textContent.startsWith('Effets'))sound=!b.classList.contains('on');if(b.textContent==='30'||b.textContent==='60'){b.textContent=b.textContent==='60'?'30':'60'}else{b.textContent=b.classList.toggle('on')?'Activé':'Désactivé'}});
 const [sky,a,b]=document.querySelectorAll('.bg');let pics=[],n=0,cur=sky;
 try{pics=JSON.parse(localStorage.getItem('pics2'))||[]}catch(e){}
 function slide(){const next=pics.length?(cur===a?b:a):sky;if(pics.length)next.style.backgroundImage=`url("${pics[n++%pics.length]}")`;if(next!==cur){cur.classList.remove('on');next.classList.add('on');cur=next}}
@@ -468,13 +474,10 @@ const shrink=f=>createImageBitmap(f).then(m=>{const k=Math.min(1,1280/Math.max(m
 const save=()=>{n=0;slide();thumbs();try{localStorage.setItem('pics2',JSON.stringify(pics))}catch(e){}};
 $('pick').onclick=()=>$('file').click();$('reset').onclick=()=>{pics=[];save()};
 $('file').onchange=async e=>{const f=[...e.target.files].slice(0,6);if(!f.length)return;try{const neuves=await Promise.all(f.map(shrink));pics=[...pics,...neuves].slice(-6)}catch(err){return}e.target.value='';save()};
-const tips=['Astuce : ajoutez vos images dans la Galerie.','Astuce : glissez le doigt pour faire bouger le décor.','Vérification des fichiers…'];
-let launching=false;
 $('play').onclick=()=>{
- if(launching||busy)return;launching=true;sfx('play');
- const span=$('go').querySelector('span');$('tip').textContent=tips[Math.random()*3|0];$('pct').textContent='0 %';span.textContent='C’est parti !';
- wipe(()=>{$('go').classList.add('open');const t0=performance.now(),step=n=>{const q=Math.min(1,(n-t0)/2400);$('pct').textContent=Math.round(q*100)+' %';if(q<1)requestAnimationFrame(step);else span.textContent='Lancement simulé'};requestAnimationFrame(step)});
- setTimeout(()=>wipe(()=>{$('go').classList.remove('open');launching=false}),4400);
+ if(busy)return;
+ sfx('play');
+ call('play');
 };
 // personnage
 let hero='';try{hero=localStorage.getItem('hero')||''}catch(e){}
@@ -528,20 +531,58 @@ const list=k=>themesW[k.slice(6)]||(k==='theme_g'?themesG:themes);
 const tkey=()=>app.classList.contains('vert')?'theme_vert':app.classList.contains('bleu')?'theme_bleu':app.classList.contains('g')?'theme_g':'theme';
 const paint=()=>{const k=tkey(),l=list(k),t=l[T[k]%l.length];app.dataset.t=t[0];$('theme').textContent=t[1]};paint();
 $('theme').onclick=()=>{const k=tkey(),n=(T[k]+1)%list(k).length,set=()=>{T[k]=n;paint();try{localStorage.setItem(k,n)}catch(e){}};if(busy)return;const t=list(k)[n],w=k.slice(6);if(themesW[w])return worldFx(t,set,true);morph(k==='theme_g'&&!t[0]?'gold':t[0],t[1],set)};
-// musique : nappe de synthé ou fichier choisi
-let pad,song,on=false,chord=0;
+// musique : nappe de synthé ou fichier choisi, état et morceau conservés localement
+let pad,song,on=false,chord=0,musicOn=false;
+try{musicOn=localStorage.getItem('music_on')==='1'}catch(e){}
 function play(){
- if(song){song.play();return}
- ac=ac||new AudioContext();ac.resume();const g=ac.createGain();g.gain.value=.025;g.connect(ac.destination);
- const o=[0,1,2].map(()=>{const n=ac.createOscillator();n.type='sine';n.connect(g);n.start();return n});
- const ch=[[220,277,330],[175,220,262],[196,247,294],[165,208,247]],next=()=>{const c=ch[chord++%4];o.forEach((n,i)=>n.frequency.setTargetAtTime(c[i],ac.currentTime,.6))};next();
- const iv=setInterval(next,3500);pad=()=>{clearInterval(iv);o.forEach(n=>n.stop());g.disconnect()};
+ if(song){song.play().catch(()=>{});return}
+ try{
+  ac=ac||new AudioContext();ac.resume();const g=ac.createGain();g.gain.value=.025;g.connect(ac.destination);
+  const o=[0,1,2].map(()=>{const n=ac.createOscillator();n.type='sine';n.connect(g);n.start();return n});
+  const ch=[[220,277,330],[175,220,262],[196,247,294],[165,208,247]],next=()=>{const c=ch[chord++%4];o.forEach((n,i)=>n.frequency.setTargetAtTime(c[i],ac.currentTime,.6))};next();
+  const iv=setInterval(next,3500);pad=()=>{clearInterval(iv);o.forEach(n=>n.stop());g.disconnect()};
+ }catch(e){}
 }
 const stop=()=>{if(pad){pad();pad=null}if(song)song.pause()};
-const music=v=>{stop();on=v;if(v)play();$('music').textContent=v?'Activé':'Désactivé';$('music').classList.toggle('on',v)};
+const paintMusic=()=>{$('music').textContent=on?'Activé':'Désactivé';$('music').classList.toggle('on',on)};
+const music=(v,persist=true)=>{stop();on=v;if(v)play();paintMusic();if(persist){try{localStorage.setItem('music_on',v?'1':'0')}catch(e){}}};
 $('music').onclick=()=>music(!on);
 $('own').onclick=()=>$('afile').click();
-$('afile').onchange=e=>{const f=e.target.files[0];if(!f)return;stop();song=new Audio(URL.createObjectURL(f));song.loop=true;music(true)};
+const idb=()=>new Promise((ok,no)=>{try{const r=indexedDB.open('rl_launcher',1);r.onupgradeneeded=()=>{try{r.result.createObjectStore('files')}catch(e){}};r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)}catch(e){no(e)}});
+const idbPut=(k,b)=>idb().then(db=>new Promise((ok,no)=>{const t=db.transaction('files','readwrite');t.objectStore('files').put(b,k);t.oncomplete=()=>{db.close();ok()};t.onerror=()=>{db.close();no(t.error)}}));
+const idbGet=k=>idb().then(db=>new Promise((ok,no)=>{const t=db.transaction('files','readonly').objectStore('files').get(k);t.onsuccess=()=>{db.close();ok(t.result)};t.onerror=()=>{db.close();no(t.error)}}));
+const restoreSong=async()=>{try{const b=await idbGet('ownMusic');if(!b)return;song=new Audio(URL.createObjectURL(b));song.loop=true;if(musicOn)music(true,false)}catch(e){}};
+$('afile').onchange=async e=>{const f=e.target.files[0];if(!f)return;e.target.value='';try{await idbPut('ownMusic',f)}catch(err){}stop();song=new Audio(URL.createObjectURL(f));song.loop=true;music(true)};
+paintMusic();
+if(musicOn)music(true,false);
+restoreSong();
+addEventListener('pointerdown',()=>{if(!on)return;if(song&&song.paused)song.play().catch(()=>{});else if(ac&&ac.state==='suspended')ac.resume()});
+// pont Android + données réelles (version, dossier, journal)
+const call=(name,...args)=>{try{const b=window.RayLegends;return b&&typeof b[name]==='function'?b[name](...args):null}catch(e){return null}};
+const parseCall=(name,...args)=>{const r=call(name,...args);if(typeof r==='string'){try{return JSON.parse(r)}catch(e){return null}}return r&&typeof r==='object'?r:null};
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function loadVersion(){
+ const v=call('getVersionName')||'…';
+ if($('ver'))$('ver').textContent='Version '+v;
+ if($('newsline'))$('newsline').textContent='Nouveau : thèmes et musique dans les réglages ◆ Ajoutez votre personnage dans la Galerie ◆ Version '+v+' prête à jouer';
+}
+function loadDir(){
+ const info=parseCall('getGameDirInfo');const wrap=$('dirRows');if(!wrap)return;
+ if(!info||typeof info!=='object'){wrap.innerHTML='';return}
+ const row=(k,v,ok)=>`<div class="row in"><span class="k">${esc(k)}</span><span class="v ${ok===true?'good':ok===false?'bad':''}">${esc(v)}</span></div>`;
+ wrap.innerHTML=row('Dossier',info.dir||'—',null)+row('exefs/main',info.mainOk?'Présent':'Absent',!!info.mainOk)+row('Version du main',info.mainLine||'—',null)+row('romfs/',info.romfsOk?'Présent':'Absent',!!info.romfsOk);
+}
+function loadLog(){
+ const data=parseCall('getJournal');const rows=$('logRows'),st=$('logStatus');if(!rows)return;
+ if(!data||typeof data!=='object'){if(st)st.textContent='Aucun journal disponible.';rows.innerHTML='';return}
+ if(st)st.textContent=data.source?('Source : '+data.source):'Aucun journal de jeu pour le moment.';
+ rows.innerHTML=(data.lines||[]).map(l=>`<div class="logline">${esc(l)}</div>`).join('');
+}
+window.RL={refresh:k=>{if(k==='dir')loadDir();else if(k==='log')loadLog();else if(k==='set'&&window.RL.loadSet)window.RL.loadSet();}};
+$('chooseDir').onclick=()=>{call('chooseGameDir')};
+$('legacy').onclick=()=>{call('openLegacy')};
+$('exportLog').onclick=()=>{const msg=call('exportLog');if(msg&&$('logStatus'))$('logStatus').textContent=msg};
+loadVersion();
 // manipulation au doigt : coins = angle, côtés = proportions, centre = position, deux doigts = taille
 const box=document.createElement('div');box.id='box';
 box.innerHTML=[['r',0,0],['r',100,0],['r',0,100],['r',100,100],['w',0,50],['w',100,50],['h',50,0],['h',50,100]].map(([h,x,y])=>`<i data-h="${h}" style="left:${x}%;top:${y}%"></i>`).join('');
@@ -567,16 +608,11 @@ app.addEventListener('pointermove',e=>{
 const release=e=>{if(!pts.delete(e.pointerId))return;if(e.type==='pointerup'&&tap&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)<8)pick(e.clientX,e.clientY);tap=null;if(pts.size)start('move');else grab=null};
 app.addEventListener('pointerup',release);app.addEventListener('pointercancel',release);
 $('hero').addEventListener('click',e=>{if(app.classList.contains('editing'))$('say').classList.remove('on')});
-// bouton plein écran provisoire
-$('full').onclick=async()=>{
- const b=$('full'),d=document;
- try{
-  if(d.fullscreenElement){await d.exitFullscreen();return}
-  await d.documentElement.requestFullscreen({navigationUI:'hide'});
-  try{await screen.orientation.lock('landscape')}catch(e){}
- }catch(e){b.textContent='Plein écran bloqué ici';setTimeout(()=>b.textContent='⛶ Plein écran',2500)}
-};
-d=document;d.addEventListener('fullscreenchange',()=>{$('full').textContent=d.fullscreenElement?'Quitter le plein écran':'⛶ Plein écran';fit()});
+// plein écran : bascule réelle des barres système Android
+let fullscreenOn=true;
+const paintFull=()=>{$('full').textContent=fullscreenOn?'Quitter le plein écran':'⛶ Plein écran'};
+$('full').onclick=()=>{fullscreenOn=!fullscreenOn;paintFull();call('setFullscreen',fullscreenOn)};
+try{const fs=call('isFullscreen');if(typeof fs==='boolean'){fullscreenOn=fs;paintFull()}}catch(e){}
 // plans : toucher un objet le met devant
 const centre=e=>{const x=parseFloat(e.style.left),w=parseFloat(e.style.width);return w>=30&&w<=700&&x+w/2>200&&x+w/2<640};
 const OBJ={decor:['Décor',()=>[...($("wd")?.children||[])].filter(e=>!centre(e))],boussole:['Boussole / centre',()=>[...($("wd")?.children||[])].filter(centre)],anneaux:['Anneaux',()=>document.querySelector('.ring').parentNode,'.ring'],texte:['Grand texte',()=>document.querySelector('.marq')],hero:['Personnage',()=>$('hero')],titre:['Titre',()=>document.querySelector('.title')],heure:['Heure',()=>$('clock')],actus:['Actualités',()=>$('news')],menu:['Menu',()=>document.querySelector('.menu')]};
@@ -1018,8 +1054,6 @@ FX.m_neon=()=>{whoosh(0,600,.15,300,3000);chime(100,[659,988,1319],110,1100,.09)
 FX.m_indus=()=>{chime(0,[587,880,988,1175],120,1100,.1)};
 addEventListener('gamepadconnected',e=>padAnim(true,e.gamepad.index+1,padType(e.gamepad.id)));
 addEventListener('gamepaddisconnected',e=>padAnim(false,e.gamepad.index+1,padType(e.gamepad.id)));
-// test au clavier : 1 Joy-Con, 2 télescopique, 3 PS, 4 Xbox
-addEventListener('keydown',e=>{const t={1:'joycon',2:'tele',3:'ps',4:'xbox'}[e.key];if(t&&!e.repeat&&!/INPUT|TEXTAREA/.test(e.target.tagName))padAnim(true,1,t)});
 // retrouve le launcher vert ou bleu après un rechargement
 try{const w=localStorage.getItem('world');if(themesW[w]){wasG=app.classList.contains('g');app.classList.remove('g');app.classList.add(w);paint();decor()}}catch(e){}
 // ---------- éditeur : chaque élément est personnalisable ----------
@@ -1079,18 +1113,4 @@ if(!calm){
   else{sx=+app.style.getPropertyValue('--x')||0;sy=+app.style.getPropertyValue('--y')||0}
   requestAnimationFrame(relief)})();
 }
-// ---------- boutons de test : mettre false pour les cacher ----------
-const TEST_MANETTES=true;
-if(TEST_MANETTES){
- const bar=document.createElement('div');bar.id='tests';let off=false,dernier='joycon';
- bar.style.cssText='position:fixed;top:calc(4px + env(safe-area-inset-top,0px));left:50%;translate:-50% 0;z-index:999;display:flex;gap:4px';
- [['joycon','Joy-Con'],['tele','Télesco.'],['ps','PS'],['xbox','Xbox'],['off','Débrancher']].forEach(([t,nom])=>{
-  const b=document.createElement('button');b.textContent=nom;
-  b.style.cssText='font:600 11px sans-serif;padding:6px 8px;border-radius:8px;border:1px solid #fff8;background:#000c;color:#fff';
-  b.onclick=e=>{e.stopPropagation();off=t==='off';if(!off)dernier=t;padAnim(!off,1,dernier)};
-  bar.append(b)});
- document.body.append(bar);
-}
-
-$('legacy').onclick=()=>{try{window.RayLegends&&window.RayLegends.openLegacy()}catch(e){}};
 </script></body></html>

@@ -131,12 +131,11 @@ class GameDirChoiceTests(unittest.TestCase):
             "public final String warning",
         ):
             self.assertIn(literal, text, f"absent de GameDir.java : {literal}")
-        # La ligne « illisible » et l'avertissement de build inconnu sont explicites.
-        self.assertIn("Version du main détectée : inconnue (build ", text)
+        # Un build inconnu affiche seulement son identifiant, sans avertissement.
+        self.assertIn("Version du main détectée : build ", text)
         self.assertIn("Version du main détectée : illisible", text)
-        self.assertIn("Avertissement", text)
-        self.assertIn("known=false", text)
-        self.assertIn('new MainInfo(true, buildId, fullBuildId, 0, "inconnue", false, line, warning)', text)
+        self.assertIn('new MainInfo(true, buildId, fullBuildId, 0, "", false, line, "")', text)
+        self.assertNotIn("Avertissement : main non reconnu", text)
 
     def test_known_builds_match_runtime_loader_table(self) -> None:
         loader = read(REPO_ROOT / "runtime" / "loader.c")
@@ -147,16 +146,16 @@ class GameDirChoiceTests(unittest.TestCase):
             build_id = "".join(f"{int(b, 16):02x}" for b in raw.split(", "))
             self.assertIn(f'new KnownBuild("{build_id}", {version},', text)
 
-    def test_settings_displays_main_version_and_unknown_warning(self) -> None:
+    def test_settings_displays_main_version_without_unknown_warning(self) -> None:
         text = read(SCREENS)
         self.assertIn('const val GameDirMainVersion = "Version du main détectée"', text)
-        self.assertIn("const val GameDirMainUnknownWarning =", text)
+        self.assertNotIn("GameDirMainUnknownWarning", text)
         self.assertIn("val gameDir = GameDir.get(activity)", text)
         self.assertIn("val mainInfo = GameDir.inspectMain(gameDir)", text)
         self.assertIn("mainInfo.detectedLine", text)
-        self.assertIn("if (!mainInfo.known)", text)
-        self.assertIn("mainInfo.warning.ifEmpty { Copy.GameDirMainUnknownWarning }", text)
         self.assertIn("Palette.Danger", text)
+        self.assertNotIn("if (!mainInfo.known)", text)
+        self.assertNotIn("mainInfo.warning", text)
 
 
 if __name__ == "__main__":
