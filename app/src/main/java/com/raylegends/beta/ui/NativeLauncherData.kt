@@ -33,8 +33,8 @@ object NativeLauncherData {
         }
         val json = JSONObject()
         val values = JSONObject()
-        prefs.getString("style", "").let { if (it.isNotEmpty()) values.put("style", it) }
-        prefs.getString("world", "").let { if (it.isNotEmpty()) values.put("world", it) }
+        prefs.getString("style", "").let { s -> if (s != null && s.isNotEmpty()) values.put("style", s) }
+        prefs.getString("world", "").let { s -> if (s != null && s.isNotEmpty()) values.put("world", s) }
         prefs.getInt("theme", 0).let { if (it != 0) values.put("theme", it) }
         prefs.getInt("theme_g", 0).let { if (it != 0) values.put("theme_g", it) }
         prefs.getInt("theme_vert", 0).let { if (it != 0) values.put("theme_vert", it) }

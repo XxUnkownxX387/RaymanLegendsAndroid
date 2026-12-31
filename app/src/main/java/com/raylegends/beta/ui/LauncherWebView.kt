@@ -56,6 +56,11 @@ class LauncherWebView(
     private var pageLoaded = false
     private val pendingScripts = ArrayDeque<String>()
     private var failureTimer: Long = 0
+    private val failureCheck = Runnable {
+        if (!pageLoaded) {
+            triggerFailure()
+        }
+    }
 
     init {
         setBackgroundColor(Color.parseColor("#101116"))
@@ -135,12 +140,6 @@ class LauncherWebView(
         // Timer de secours : si la page n'a pas fini de charger après 8s, on bascule.
         failureTimer = System.currentTimeMillis()
         postDelayed(failureCheck, 8000)
-    }
-
-    private val failureCheck = Runnable {
-        if (!pageLoaded) {
-            triggerFailure()
-        }
     }
 
     private fun triggerFailure() {
