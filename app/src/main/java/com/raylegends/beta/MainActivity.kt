@@ -35,6 +35,7 @@ import java.io.FileWriter
 import com.raylegends.beta.ui.ArtworkBackdropView
 import com.raylegends.beta.ui.BuildView
 import com.raylegends.beta.ui.Copy
+import com.raylegends.beta.ui.LauncherWebView
 import com.raylegends.beta.ui.Palette
 import com.raylegends.beta.ui.Screen
 import com.raylegends.beta.ui.Screens
@@ -57,6 +58,7 @@ class MainActivity : Activity() {
     private lateinit var content: FrameLayout
 
     private var currentView: View? = null
+    private var launcherView: LauncherWebView? = null
     private var currentScreen: Screen = Screen.HOME
     private val history = ArrayDeque<Screen>()
     private var buildView: BuildView? = null
@@ -142,10 +144,15 @@ class MainActivity : Activity() {
             Screen.PLAY_INFO -> 0.24f
             Screen.BUILD -> 0.24f
             Screen.HOME -> 0f
+            Screen.LEGACY_HOME -> 0f
             Screen.DIAGNOSTIC -> 0f
         }
         val next = when (target) {
-            Screen.HOME -> Screens.home(
+            Screen.HOME -> launcherView ?: LauncherWebView(
+                this,
+                onLegacy = { show(Screen.LEGACY_HOME) },
+            ).also { launcherView = it }
+            Screen.LEGACY_HOME -> Screens.home(
                 this, ui, versionLine, store.animations,
                 ::openGame, ::openSettings, ::openDiagnostic, ::quit,
             )
@@ -159,6 +166,10 @@ class MainActivity : Activity() {
                 this, ui, ::openGame, ::retryBuild, ::copyBuildLog, ::goBack, ::chooseGameDir,
             )
         }
+        if (next === previous) {
+            currentView = next
+            return
+        }
         currentView = next
         if (next is BuildView) {
             buildView = next
@@ -166,6 +177,7 @@ class MainActivity : Activity() {
         } else {
             buildView = null
         }
+        (next.parent as? android.view.ViewGroup)?.removeView(next)
         content.addView(
             next,
             FrameLayout.LayoutParams(
@@ -569,6 +581,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        launcherView?.onResume()
         if (currentScreen == Screen.BUILD) {
             refreshBuild()
             if (BuildService.isRunning()) startBuildPolling()
@@ -576,11 +589,18 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        launcherView?.onPause()
         stopBuildPolling()
         super.onPause()
     }
 
     override fun onDestroy() {
+        launcherView?.let {
+            it.stopLoading()
+            it.removeJavascriptInterface("RayLegends")
+            it.destroy()
+        }
+        launcherView = null
         stopBuildPolling()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             (backCallback as? OnBackInvokedCallback)?.let {

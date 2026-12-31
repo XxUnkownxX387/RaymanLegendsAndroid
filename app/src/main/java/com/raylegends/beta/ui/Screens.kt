@@ -22,7 +22,7 @@ import com.raylegends.beta.GameDir
 import com.raylegends.beta.SettingsStore
 
 /** Écrans du menu d'accueil. */
-enum class Screen { HOME, PLAY_INFO, SETTINGS, DIAGNOSTIC, BUILD }
+enum class Screen { HOME, LEGACY_HOME, PLAY_INFO, SETTINGS, DIAGNOSTIC, BUILD }
 
 /** Textes de l'interface, centralisés pour faciliter une future localisation. */
 object Copy {
