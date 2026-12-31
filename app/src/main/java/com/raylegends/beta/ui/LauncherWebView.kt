@@ -15,7 +15,6 @@ import android.webkit.WebViewClient
 
 /** Fonctionnalités Android exposées au lanceur WebView. */
 interface LauncherHost {
-    fun launcherOpenLegacy()
     fun launcherPlay(): String
     fun launcherVersionName(): String
     fun launcherVersionLine(): String
@@ -23,16 +22,13 @@ interface LauncherHost {
     fun launcherChooseGameDir()
     fun launcherJournal(): String
     fun launcherExportLog(): String
-    fun launcherIsFullscreen(): Boolean
-    fun launcherSetFullscreen(on: Boolean)
     fun launcherSettings(): String
     fun launcherSetSetting(id: String, value: String): Boolean
     fun launcherBuildState(): String
     fun launcherStartBuild()
     fun launcherCopyBuildLog(): String
-    fun launcherImportState(state: String): Boolean
     fun launcherSafeInsets(): String
-    fun launcherClosePage()
+    fun launcherNativeState(): String?
 }
 
 /**
@@ -42,17 +38,24 @@ interface LauncherHost {
  * distante n'est nécessaire (police Saira et illustrations SVG incluses). Le pont
  * `RayLegends` donne au JavaScript les actions réelles (jeu, dossier, journal,
  * plein écran) et le sélecteur de fichiers Android pour la galerie/musique.
+ *
+ * Ajouts par rapport à 2aa91f9 :
+ * - Callback `onFailure` pour basculer automatiquement sur l'écran natif (LEGACY_HOME)
+ *   si la WebView ne démarre pas (erreur de chargement, crash du render process, timeout).
+ * - Pont `getNativeState` pour la migration inverse (natif -> WebView) au premier lancement.
+ * - `onPageFinished` appelle le callback d'échec si la page n'a pas chargé après un délai.
  */
 @SuppressLint("SetJavaScriptEnabled")
 class LauncherWebView(
     private val activity: Activity,
     private val host: LauncherHost,
+    private val onFailure: () -> Unit,
 ) : WebView(activity) {
 
     private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
     private var pageLoaded = false
-    private var pendingPage: String? = null
     private val pendingScripts = ArrayDeque<String>()
+    private var failureTimer: Long = 0
 
     init {
         setBackgroundColor(Color.parseColor("#101116"))
@@ -77,13 +80,29 @@ class LauncherWebView(
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 pageLoaded = true
-                pendingPage?.let { page ->
-                    pendingPage = null
-                    evaluateJavascript("window.RL&&RL.show('$page');", null)
+                if (failureTimer != 0L) {
+                    removeCallbacks(failureCheck)
+                    failureTimer = 0L
                 }
                 while (pendingScripts.isNotEmpty()) {
                     evaluateJavascript(pendingScripts.removeFirst(), null)
                 }
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: android.webkit.WebResourceError,
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.url?.toString()?.startsWith(ASSET_PREFIX) == true && request.url.toString().endsWith("index.html")) {
+                    triggerFailure()
+                }
+            }
+
+            override fun onRenderProcessGone(view: WebView?, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                triggerFailure()
+                return true
             }
         }
         webChromeClient = object : WebChromeClient() {
@@ -113,6 +132,23 @@ class LauncherWebView(
         }
         addJavascriptInterface(Bridge(), "RayLegends")
         loadUrl(ASSET_URL)
+        // Timer de secours : si la page n'a pas fini de charger après 8s, on bascule.
+        failureTimer = System.currentTimeMillis()
+        postDelayed(failureCheck, 8000)
+    }
+
+    private val failureCheck = Runnable {
+        if (!pageLoaded) {
+            triggerFailure()
+        }
+    }
+
+    private fun triggerFailure() {
+        if (failureTimer != 0L) {
+            removeCallbacks(failureCheck)
+            failureTimer = 0L
+        }
+        post { onFailure() }
     }
 
     /** À appeler depuis [Activity.onActivityResult]. */
@@ -129,54 +165,21 @@ class LauncherWebView(
         return true
     }
 
-    /** Affiche une page de la maquette (gal/set/dir/log/build), même avant la fin du chargement. */
-    fun showPage(page: String) {
-        if (page.isBlank()) return
-        if (pageLoaded) {
-            evaluateJavascript("window.RL&&RL.show('$page');", null)
-        } else {
-            pendingPage = page
-        }
-    }
-
     fun evaluate(script: String) {
         if (pageLoaded) evaluateJavascript(script, null) else pendingScripts.addLast(script)
-    }
-
-    /** Demande l'état courant (JSON) au JavaScript pour le synchroniser vers le natif. */
-    fun exportState(onState: (String?) -> Unit) {
-        if (!pageLoaded) {
-            onState(null)
-            return
-        }
-        evaluateJavascript("(window.RL&&RL.exportState)?RL.exportState():null") { raw ->
-            onState(decodeJsString(raw))
-        }
-    }
-
-    fun refresh(kind: String) {
-        evaluate("window.RL&&RL.refresh('$kind');")
     }
 
     fun requestFit() {
         evaluate("window.RL&&RL.fit&&RL.fit();")
     }
 
-    private fun decodeJsString(raw: String?): String? {
-        if (raw == null || raw == "null") return null
-        return try {
-            org.json.JSONObject("{\"v\":$raw}").optString("v").takeIf { it.isNotEmpty() }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     fun destroyLauncher() {
         pendingFileCallback?.onReceiveValue(null)
         pendingFileCallback = null
         pageLoaded = false
-        pendingPage = null
         pendingScripts.clear()
+        removeCallbacks(failureCheck)
+        failureTimer = 0L
         stopLoading()
         removeJavascriptInterface("RayLegends")
         destroy()
@@ -184,11 +187,6 @@ class LauncherWebView(
 
     /** Pont JavaScript `window.RayLegends`. */
     inner class Bridge {
-        @JavascriptInterface
-        fun openLegacy() {
-            post { host.launcherOpenLegacy() }
-        }
-
         @JavascriptInterface
         fun play(): String = host.launcherPlay()
 
@@ -213,14 +211,6 @@ class LauncherWebView(
         fun exportLog(): String = host.launcherExportLog()
 
         @JavascriptInterface
-        fun isFullscreen(): Boolean = host.launcherIsFullscreen()
-
-        @JavascriptInterface
-        fun setFullscreen(on: Boolean) {
-            post { host.launcherSetFullscreen(on) }
-        }
-
-        @JavascriptInterface
         fun getSettings(): String = host.launcherSettings()
 
         @JavascriptInterface
@@ -238,15 +228,10 @@ class LauncherWebView(
         fun copyBuildLog(): String = host.launcherCopyBuildLog()
 
         @JavascriptInterface
-        fun importState(state: String): Boolean = host.launcherImportState(state)
-
-        @JavascriptInterface
         fun getInsets(): String = host.launcherSafeInsets()
 
         @JavascriptInterface
-        fun closePage() {
-            post { host.launcherClosePage() }
-        }
+        fun getNativeState(): String? = host.launcherNativeState()
     }
 
     companion object {

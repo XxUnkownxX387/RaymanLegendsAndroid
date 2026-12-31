@@ -221,13 +221,15 @@ class HomeUiTests(unittest.TestCase):
 
     def test_no_androidx_or_new_dependency(self) -> None:
         gradle = read(GRADLE)
-        # Seul le Compose BOM et les bibliothèques Compose (ui, ui-graphics,
-        # foundation) ainsi que l'activity-compose sont autorisés.
+        # Aucune dépendance AndroidX, Compose, ni bibliothèque de chargement d'images tierce.
         for forbidden in (
             "androidx.core",
             "androidx.lifecycle",
             "androidx.savedstate",
             "androidx.viewmodel",
+            "androidx.compose",
+            "compose-bom",
+            "activity-compose",
             "coil",
             "glide",
             "picasso",
@@ -236,14 +238,13 @@ class HomeUiTests(unittest.TestCase):
             self.assertNotIn(forbidden, gradle)
         for loader in ("coil", "glide", "picasso", "fresco"):
             self.assertNotIn(loader, read(ARTWORK).lower())
-        for allowed in (
-            "implementation(platform(libs.androidx.compose.bom))",
-            "implementation(libs.androidx.activity.compose)",
-            "implementation(libs.androidx.compose.ui)",
-            "implementation(libs.androidx.compose.ui.graphics)",
-            "implementation(libs.androidx.compose.foundation)",
-        ):
-            self.assertIn(allowed, gradle)
+        # Vérifie que le plugin Compose a été retiré.
+        root_gradle = read(REPO_ROOT / "build.gradle.kts")
+        self.assertNotIn("kotlin-compose", root_gradle)
+        self.assertNotIn("kotlin.plugin.compose", root_gradle)
+        # gradle.properties doit avoir android.useAndroidX=false
+        props = read(REPO_ROOT / "gradle.properties")
+        self.assertIn("android.useAndroidX=false", props)
 
     # --- Mission K : les trois assets fournis ---------------------------------
 

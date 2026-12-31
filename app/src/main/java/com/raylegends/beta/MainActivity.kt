@@ -2,6 +2,7 @@ package com.raylegends.beta
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -29,9 +30,6 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
-import androidx.activity.ComponentActivity
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.platform.ComposeView
 import java.io.File
 import java.io.FileWriter
 import java.io.RandomAccessFile
@@ -43,15 +41,11 @@ import com.raylegends.beta.ui.Copy
 import com.raylegends.beta.ui.GameSettingsSection
 import com.raylegends.beta.ui.LauncherHost
 import com.raylegends.beta.ui.LauncherWebView
+import com.raylegends.beta.ui.NativeLauncherData
 import com.raylegends.beta.ui.Palette
 import com.raylegends.beta.ui.Screen
 import com.raylegends.beta.ui.Screens
 import com.raylegends.beta.ui.Ui
-import com.raylegends.beta.ui.launcher.LauncherHomeActions
-import com.raylegends.beta.ui.launcher.LauncherHomeSession
-import com.raylegends.beta.ui.launcher.LauncherInsets
-import com.raylegends.beta.ui.launcher.LauncherStore
-import com.raylegends.beta.ui.launcher.NativeLauncherHome
 
 /**
  * Menu d'accueil de RaymanLegendsAndroid.
@@ -62,7 +56,7 @@ import com.raylegends.beta.ui.launcher.NativeLauncherHome
  *   le pont JNI existant (`nativeStart` / `nativeStop`) reste déclaré sans changer
  *   `librl_runtime.so`.
  */
-class MainActivity : ComponentActivity(), LauncherHost, LauncherHomeActions {
+class MainActivity : Activity(), LauncherHost {
 
     private lateinit var ui: Ui
     private lateinit var store: SettingsStore
@@ -71,16 +65,10 @@ class MainActivity : ComponentActivity(), LauncherHost, LauncherHomeActions {
 
     private var currentView: View? = null
     private var launcherView: LauncherWebView? = null
-    private var migrationView: LauncherWebView? = null
-    private var homeView: ComposeView? = null
-    private var homeSession: LauncherHomeSession? = null
-    private var launcherStore: LauncherStore? = null
-    private val homeInsets = mutableStateOf(LauncherInsets())
-    @Volatile private var safeInsetsPx = LauncherInsets()
-    @Volatile private var safeInsetsDp = LauncherInsets()
-    private var launcherPage: String? = null
-    @Volatile private var resumed = false
-    @Volatile private var immersive = true
+    private var safeLeft = 0
+    private var safeTop = 0
+    private var safeRight = 0
+    private var safeBottom = 0
     private var currentScreen: Screen = Screen.HOME
     private val history = ArrayDeque<Screen>()
     private var buildView: BuildView? = null
@@ -112,7 +100,6 @@ class MainActivity : ComponentActivity(), LauncherHost, LauncherHomeActions {
 
         ui = Ui(this)
         store = SettingsStore(this)
-        launcherStore = LauncherStore(this)
         loadVersion()
         Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
             recordJavaException(throwable)
@@ -136,7 +123,16 @@ class MainActivity : ComponentActivity(), LauncherHost, LauncherHomeActions {
             ),
         )
         root.setOnApplyWindowInsetsListener { _, insets ->
-            updateSafeInsets(insets)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+                )
+                safeLeft = bars.left
+                safeTop = bars.top
+                safeRight = bars.right
+                safeBottom = bars.bottom
+            }
+            launcherView?.requestFit()
             insets
         }
         setContentView(root)
@@ -144,7 +140,6 @@ class MainActivity : ComponentActivity(), LauncherHost, LauncherHomeActions {
         applySettings()
         installBackHandler()
         show(Screen.HOME, recordHistory = false, animate = false)
-        startMigrationIfNeeded()
     }
 
     // ------------------------------------------------------------- Navigation
@@ -156,7 +151,6 @@ class MainActivity : ComponentActivity(), LauncherHost, LauncherHomeActions {
         force: Boolean = false,
     ) {
         if (!force && currentView != null && target == currentScreen) return
-        if (launcherPage != null) closeLauncherPage(sync = false)
         if (recordHistory) history.addLast(currentScreen)
         val shouldAnimate = animate ?: store.animations
 
@@ -172,7 +166,7 @@ class MainActivity : ComponentActivity(), LauncherHost, LauncherHomeActions {
             Screen.DIAGNOSTIC -> 0f
         }
         val next = when (target) {
-            Screen.HOME -> ensureHomeView()
+            Screen.HOME -> launcherView ?: LauncherWebView(this, this, ::onWebViewFailure).also { launcherView = it }
             Screen.LEGACY_HOME -> Screens.home(
                 this, ui, versionLine, store.animations,
                 ::openGame, ::openSettings, ::openDiagnostic, ::quit,
@@ -189,11 +183,9 @@ class MainActivity : ComponentActivity(), LauncherHost, LauncherHomeActions {
         }
         if (next === previous) {
             currentView = next
-            applyContentInsets()
             return
         }
         currentView = next
-        applyContentInsets()
         if (next is BuildView) {
             buildView = next
             refreshBuild()
@@ -233,161 +225,6 @@ class MainActivity : ComponentActivity(), LauncherHost, LauncherHomeActions {
             next.translationY = 0f
             next.scaleX = 1f
             next.scaleY = 1f
-        }
-    }
-
-    private fun ensureHomeView(): View {
-        val session = homeSession ?: LauncherHomeSession(
-            this,
-            launcherStore ?: LauncherStore(this).also { launcherStore = it },
-            this,
-            versionName,
-            versionLine,
-        ).also {
-            homeSession = it
-            it.setAnimationsEnabledValue(store.animations)
-            it.refreshFromStore(store.animations)
-        }
-        val existing = homeView
-        if (existing != null) return existing
-        val view = ComposeView(this)
-        view.setContent {
-            NativeLauncherHome(session = session, insets = homeInsets.value)
-        }
-        homeView = view
-        return view
-    }
-
-    private fun startMigrationIfNeeded() {
-        val launcherStore = launcherStore ?: return
-        if (launcherStore.migratedFromWebView || migrationView != null) return
-        val view = LauncherWebView(this, this)
-        migrationView = view
-        view.alpha = 0f
-        content.addView(view, FrameLayout.LayoutParams(1, 1))
-    }
-
-    private fun destroyMigrationView() {
-        migrationView?.let { view ->
-            (view.parent as? android.view.ViewGroup)?.removeView(view)
-            view.destroyLauncher()
-        }
-        migrationView = null
-    }
-
-    private fun ensureLauncherView(): LauncherWebView =
-        launcherView ?: LauncherWebView(this, this).also { launcherView = it }
-
-    private fun openLauncherPage(page: String) {
-        if (page.isBlank()) return
-        val view = ensureLauncherView()
-        launcherPage = page
-        if (view.parent == null) {
-            content.addView(
-                view,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                ),
-            )
-        }
-        view.visibility = View.VISIBLE
-        applyContentInsets()
-        homeSession?.setPausedValue(true)
-        view.showPage(page)
-        if (resumed) view.onResume()
-    }
-
-    private fun closeLauncherPage(sync: Boolean) {
-        if (launcherPage == null) return
-        val view = launcherView
-        launcherPage = null
-        // Demande l'état avant de mettre la WebView en pause pour ne perdre aucun réglage.
-        if (sync && view != null) syncFromLauncherWebView(view)
-        if (view != null) {
-            (view.parent as? android.view.ViewGroup)?.removeView(view)
-            view.onPause()
-        }
-        applyContentInsets()
-        if (resumed && currentScreen == Screen.HOME) {
-            homeSession?.setPausedValue(false)
-        }
-    }
-
-    private fun syncFromLauncherWebView(view: LauncherWebView) {
-        view.exportState { raw ->
-            if (raw == null) return@exportState
-            if (applyStateSnapshot(raw)) {
-                runOnUiThread {
-                    homeSession?.refreshFromStore(store.animations)
-                }
-            }
-        }
-    }
-
-    private fun applyStateSnapshot(state: String): Boolean = try {
-        val json = JSONObject(state)
-        val values = json.optJSONObject("values")
-        if (values != null) {
-            val map = HashMap<String, String?>()
-            val keys = values.keys()
-            while (keys.hasNext()) {
-                val key = keys.next()
-                map[key] = if (values.isNull(key)) null else values.optString(key)
-            }
-            launcherStore?.applyMigrationValues(map)
-        }
-        if (json.has("pics")) launcherStore?.picsJson = json.optString("pics", "")
-        if (json.has("hero")) launcherStore?.heroData = json.optString("hero", "")
-        if (json.has("fx")) launcherStore?.fxJson = json.optString("fx", "")
-        true
-    } catch (_: Exception) {
-        false
-    }
-
-    private fun updateSafeInsets(insets: WindowInsets) {
-        val left: Int
-        val top: Int
-        val right: Int
-        val bottom: Int
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bars = insets.getInsets(
-                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
-            )
-            left = bars.left
-            top = bars.top
-            right = bars.right
-            bottom = bars.bottom
-        } else {
-            @Suppress("DEPRECATION")
-            left = insets.systemWindowInsetLeft
-            @Suppress("DEPRECATION")
-            top = insets.systemWindowInsetTop
-            @Suppress("DEPRECATION")
-            right = insets.systemWindowInsetRight
-            @Suppress("DEPRECATION")
-            bottom = insets.systemWindowInsetBottom
-        }
-        safeInsetsPx = LauncherInsets(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
-        val density = resources.displayMetrics.density.coerceAtLeast(1f)
-        safeInsetsDp = LauncherInsets(
-            left / density,
-            top / density,
-            right / density,
-            bottom / density,
-        )
-        homeInsets.value = safeInsetsPx
-        applyContentInsets()
-        launcherView?.requestFit()
-    }
-
-    private fun applyContentInsets() {
-        val ownSafeArea = currentScreen == Screen.HOME || launcherPage != null
-        val i = safeInsetsPx
-        if (ownSafeArea) {
-            content.setPadding(0, 0, 0, 0)
-        } else {
-            content.setPadding(i.left.toInt(), i.top.toInt(), i.right.toInt(), i.bottom.toInt())
         }
     }
 
@@ -648,36 +485,6 @@ class MainActivity : ComponentActivity(), LauncherHost, LauncherHomeActions {
 
     // ------------------------------------------------------ Pont du lanceur WebView
 
-    override fun launcherOpenLegacy() = show(Screen.LEGACY_HOME)
-
-    // ------------------------------------------------- Actions du lanceur natif
-
-    override fun onPlay() {
-        if (!canManageAllFilesAccess()) {
-            showAllFilesAccessDialog()
-            return
-        }
-        if (!BuildService.gameCodePresent(this)) {
-            openLauncherPage("build")
-            startBuild(fromLauncher = true)
-            return
-        }
-        startActivity(Intent(this, GameActivity::class.java))
-    }
-
-    override fun onOpenPage(page: String) {
-        when (page) {
-            "gal", "set", "dir", "log", "build" -> openLauncherPage(page)
-            else -> launcherOpenLegacy()
-        }
-    }
-
-    override fun onOpenLegacy() = launcherOpenLegacy()
-
-    override fun isFullscreen(): Boolean = true
-
-    override fun setFullscreen(on: Boolean) = applyImmersive(true)
-
     override fun launcherPlay(): String {
         if (!canManageAllFilesAccess()) {
             runOnUiThread { showAllFilesAccessDialog() }
@@ -740,10 +547,6 @@ class MainActivity : ComponentActivity(), LauncherHost, LauncherHomeActions {
 
     override fun launcherExportLog(): String = exportDiagnosticLogToFile()
 
-    override fun launcherIsFullscreen(): Boolean = true
-
-    override fun launcherSetFullscreen(on: Boolean) = applyImmersive(true)
-
     override fun launcherSettings(): String {
         val root = JSONObject(GameSettingsSection.schemaJson(this))
         root.put(
@@ -793,34 +596,31 @@ class MainActivity : ComponentActivity(), LauncherHost, LauncherHomeActions {
 
     override fun launcherCopyBuildLog(): String = copyBuildLogToClipboard()
 
-    override fun launcherImportState(state: String): Boolean {
-        val launcherStore = launcherStore ?: return false
-        if (launcherStore.migratedFromWebView) return false
-        if (!applyStateSnapshot(state)) return false
-        launcherStore.migratedFromWebView = true
-        runOnUiThread {
-            destroyMigrationView()
-            homeSession?.refreshFromStore(store.animations)
-        }
-        return true
+    private fun refreshLauncher(kind: String) {
+        launcherView?.evaluateJavascript("window.RL&&RL.refresh('$kind');", null)
+    }
+
+    /** Secours automatique : l'ancien écran natif si la WebView ne démarre pas. */
+    private fun onWebViewFailure() {
+        if (currentScreen == Screen.HOME) show(Screen.LEGACY_HOME)
     }
 
     override fun launcherSafeInsets(): String {
-        val i = safeInsetsDp
+        val density = resources.displayMetrics.density
         return JSONObject()
-            .put("left", i.left.toDouble())
-            .put("top", i.top.toDouble())
-            .put("right", i.right.toDouble())
-            .put("bottom", i.bottom.toDouble())
+            .put("left", (safeLeft / density).toDouble())
+            .put("top", (safeTop / density).toDouble())
+            .put("right", (safeRight / density).toDouble())
+            .put("bottom", (safeBottom / density).toDouble())
             .toString()
     }
 
-    override fun launcherClosePage() {
-        runOnUiThread { closeLauncherPage(sync = true) }
-    }
-
-    private fun refreshLauncher(kind: String) {
-        launcherView?.refresh(kind)
+    override fun launcherNativeState(): String? {
+        return try {
+            NativeLauncherData.read(this)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun openDiagnostic() = show(Screen.DIAGNOSTIC)
@@ -831,10 +631,6 @@ class MainActivity : ComponentActivity(), LauncherHost, LauncherHomeActions {
     }
 
     private fun handleBack() {
-        if (launcherPage != null) {
-            closeLauncherPage(sync = true)
-            return
-        }
         if (currentScreen == Screen.DIAGNOSTIC || history.isNotEmpty()) {
             goBack()
         } else {
@@ -902,7 +698,6 @@ class MainActivity : ComponentActivity(), LauncherHost, LauncherHomeActions {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         background.animationsEnabled = store.animations
-        homeSession?.setAnimationsEnabledValue(store.animations)
         applyAudioExportEnv()
     }
 
@@ -954,10 +749,8 @@ class MainActivity : ComponentActivity(), LauncherHost, LauncherHomeActions {
     @Suppress("DEPRECATION")
     private fun hideSystemBars() = applyImmersive(true)
 
-    @Suppress("DEPRECATION")
     private fun applyImmersive(hide: Boolean) {
-        // Le lanceur occupe toujours tout l'écran : barres masquées et encoche incluse.
-        immersive = true
+        // Le lanceur occupe toujours tout l'écran : barres masquées en permanence.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.setDecorFitsSystemWindows(false)
             window.insetsController?.apply {
@@ -965,39 +758,12 @@ class MainActivity : ComponentActivity(), LauncherHost, LauncherHomeActions {
                 systemBarsBehavior =
                     WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             }
-        } else {
-            window.decorView.systemUiVisibility = (
-                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    or View.SYSTEM_UI_FLAG_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                )
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.attributes = window.attributes.apply {
-                layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                } else {
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                }
-            }
         }
     }
 
     override fun onResume() {
         super.onResume()
-        resumed = true
-        hideSystemBars()
-        migrationView?.onResume()
-        if (launcherPage != null) {
-            launcherView?.onResume()
-            homeSession?.setPausedValue(true)
-        } else {
-            launcherView?.onPause()
-            if (currentScreen == Screen.HOME) homeSession?.setPausedValue(false)
-        }
+        launcherView?.onResume()
         if (currentScreen == Screen.BUILD) {
             refreshBuild()
             if (BuildService.isRunning()) startBuildPolling()
@@ -1005,17 +771,9 @@ class MainActivity : ComponentActivity(), LauncherHost, LauncherHomeActions {
     }
 
     override fun onPause() {
-        resumed = false
-        homeSession?.setPausedValue(true)
-        migrationView?.onPause()
         launcherView?.onPause()
         stopBuildPolling()
         super.onPause()
-    }
-
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemBars()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -1024,8 +782,6 @@ class MainActivity : ComponentActivity(), LauncherHost, LauncherHomeActions {
     }
 
     override fun onDestroy() {
-        homeSession?.setPausedValue(true)
-        destroyMigrationView()
         launcherView?.destroyLauncher()
         launcherView = null
         stopBuildPolling()

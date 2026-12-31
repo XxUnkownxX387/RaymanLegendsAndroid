@@ -494,7 +494,7 @@ function wipe(swap){
 }
 const show=id=>wipe(()=>{document.querySelectorAll('.page').forEach(p=>p.classList.toggle('open',p.id===id));$('home').style.display=id?'none':'';if(id==='dir')loadDir();if(id==='log')loadLog();if(id==='set')loadSet();if(id==='build')loadBuild();else stopBuildPoll()});
 document.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>show(b.dataset.p));
-const backPage=()=>{const b=window.RayLegends;if(b&&typeof b.closePage==='function'){try{b.closePage();return}catch(e){}}show('')};
+const backPage=()=>show('');
 document.querySelectorAll('.page').forEach(p=>{const b=document.createElement('button');b.className='back';b.innerHTML='<span>←</span>';b.setAttribute('aria-label','Retour');b.onclick=backPage;p.append(b)});
 const [sky,a,b]=document.querySelectorAll('.bg');let pics=[],n=0,cur=sky;
 function syncBackdrop(){const el=$('backdrop');if(!el)return;const src=cur||sky;if(!src)return;const img=src.style.backgroundImage||getComputedStyle(src).backgroundImage;if(img&&img!=='none')el.style.backgroundImage=img;el.style.backgroundSize='cover';el.style.backgroundPosition='center'}
@@ -585,8 +585,8 @@ addEventListener('pointerdown',()=>{if(!on||!song)return;if(song.paused)song.pla
 // pont Android + données réelles (version, dossier, journal)
 const call=(name,...args)=>{try{const b=window.RayLegends;return b&&typeof b[name]==='function'?b[name](...args):null}catch(e){return null}};
 const parseCall=(name,...args)=>{const r=call(name,...args);if(typeof r==='string'){try{return JSON.parse(r)}catch(e){return null}}return r&&typeof r==='object'?r:null};
-function collectState(){const values={};for(const k of ['style','world','theme','theme_g','theme_vert','theme_bleu','sound','music_on'])try{const v=localStorage.getItem(k);if(v!==null)values[k]=v}catch(e){}const get=k=>{try{return localStorage.getItem(k)||''}catch(e){return ''}};return JSON.stringify({values,pics:get('pics2'),hero:get('hero'),fx:get('fx')})}
-call('importState',collectState());
+// Restauration unique des données natives (période Compose) vers le localStorage WebView.
+if(!localStorage.getItem('restored_from_native')){const ns=call('getNativeState');if(ns){try{const j=JSON.parse(ns);const v=j.values||{};for(const k in v)localStorage.setItem(k,v[k]);if(j.pics)localStorage.setItem('pics2',j.pics);if(j.hero)localStorage.setItem('hero',j.hero);if(j.fx)localStorage.setItem('fx',j.fx);localStorage.setItem('restored_from_native','1')}catch(e){}}}
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function loadVersion(){
  const v=call('getVersionName')||'…';
@@ -694,7 +694,7 @@ $('buildRetry').onclick=()=>{call('startBuild');const m=$('buildMsg');if(m)m.tex
 $('buildCopy').onclick=()=>{const msg=call('copyBuildLog');const m=$('buildMsg');if(m){m.textContent=msg||'Journal copié.';clearTimeout(buildMsgTimer);buildMsgTimer=setTimeout(()=>{m.textContent=''},4000)}};
 $('buildLaunch').onclick=()=>{const action=call('play');if(action==='build')show('build')};
 $('buildBack').onclick=backPage;
-window.RL={refresh:k=>{if(k==='dir')loadDir();else if(k==='log')loadLog();else if(k==='set')loadSet();else if(k==='build'){if($('build')&&$('build').classList.contains('open'))loadBuild();else show('build')}},fit:()=>fit(),show:id=>{if(typeof id==='string'&&id)show(id);else show('')},exportState:()=>collectState()};
+window.RL={refresh:k=>{if(k==='dir')loadDir();else if(k==='log')loadLog();else if(k==='set')loadSet();else if(k==='build'){if($('build')&&$('build').classList.contains('open'))loadBuild();else show('build')}},fit:()=>fit(),show:id=>{if(typeof id==='string'&&id)show(id);else show('')}};
 $('chooseDir').onclick=()=>{call('chooseGameDir')};
 $('exportLog').onclick=()=>{const msg=call('exportLog');if(msg&&$('logStatus'))$('logStatus').textContent=msg};
 loadVersion();
