@@ -11,6 +11,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.File
 import java.util.Locale
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Réglages du jeu partagés avec le menu en jeu.
@@ -295,6 +297,68 @@ object GameSettingsSection {
             )
             for (s in settings) card.addView(buildRow(activity, ui, animations, file, s))
         }
+    }
+
+    /** Identifiant stable d'un réglage : clé simple ou `clé#bit` pour les options d'overlay. */
+    fun settingId(s: GSetting): String = if (s.bit > 0) "${s.key}#${s.bit}" else s.key
+
+    fun findSetting(id: String): GSetting? =
+        GameSettingsSchema.GROUPS.asSequence()
+            .flatMap { it.second.asSequence() }
+            .firstOrNull { settingId(it) == id }
+
+    /** Schéma complet + valeurs courantes de `raylegends.ini`, pour le lanceur WebView. */
+    fun schemaJson(context: Context): String {
+        val file = GameIni.active(context)
+        val root = JSONObject()
+        root.put("path", file.absolutePath)
+        val groups = JSONArray()
+        for ((group, settings) in GameSettingsSchema.GROUPS) {
+            val g = JSONObject()
+            g.put("name", group)
+            val arr = JSONArray()
+            for (s in settings) {
+                val o = JSONObject()
+                o.put("id", settingId(s))
+                o.put("key", s.key)
+                o.put("title", s.title)
+                o.put("desc", s.desc)
+                o.put("restart", s.restart)
+                o.put("kind", when (s.kind) {
+                    GKind.BOOL -> "bool"
+                    GKind.CHOICE -> "choice"
+                    GKind.TEXT -> "text"
+                })
+                o.put("value", rawValue(file, s))
+                if (s.kind == GKind.BOOL) o.put("on", boolValue(file, s))
+                if (s.bit > 0) o.put("bit", s.bit)
+                val opts = JSONArray()
+                for (opt in s.options) {
+                    opts.put(JSONObject().put("value", opt.value).put("label", opt.label))
+                }
+                o.put("options", opts)
+                arr.put(o)
+            }
+            g.put("settings", arr)
+            groups.put(g)
+        }
+        root.put("groups", groups)
+        return root.toString()
+    }
+
+    /** Écrit un réglage du jeu dans le même `raylegends.ini` que le menu en jeu. */
+    fun writeSetting(context: Context, id: String, value: String): Boolean {
+        val s = findSetting(id) ?: return false
+        val file = GameIni.active(context)
+        when (s.kind) {
+            GKind.BOOL -> writeBool(file, s, value == "1" || value.equals("true", ignoreCase = true))
+            GKind.CHOICE -> {
+                val opt = currentOption(s, value) ?: return false
+                GameIni.writeValue(file, s.key, opt.value)
+            }
+            GKind.TEXT -> GameIni.writeValue(file, s.key, value.trim())
+        }
+        return true
     }
 
     private fun rawValue(file: File, s: GSetting): String {

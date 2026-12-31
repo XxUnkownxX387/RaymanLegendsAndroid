@@ -38,6 +38,7 @@ import org.json.JSONObject
 import com.raylegends.beta.ui.ArtworkBackdropView
 import com.raylegends.beta.ui.BuildView
 import com.raylegends.beta.ui.Copy
+import com.raylegends.beta.ui.GameSettingsSection
 import com.raylegends.beta.ui.LauncherHost
 import com.raylegends.beta.ui.LauncherWebView
 import com.raylegends.beta.ui.Palette
@@ -246,7 +247,7 @@ class MainActivity : Activity(), LauncherHost {
         }
     }
 
-    private fun startBuild() {
+    private fun startBuild(fromLauncher: Boolean = false) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
@@ -257,8 +258,12 @@ class MainActivity : Activity(), LauncherHost {
             )
         }
         BuildService.start(this)
-        show(Screen.BUILD)
-        startBuildPolling()
+        if (fromLauncher) {
+            refreshLauncher("build")
+        } else {
+            show(Screen.BUILD)
+            startBuildPolling()
+        }
     }
 
     private fun retryBuild() {
@@ -389,13 +394,17 @@ class MainActivity : Activity(), LauncherHost {
     }
 
     private fun copyBuildLog() {
+        Toast.makeText(this, copyBuildLogToClipboard(), Toast.LENGTH_SHORT).show()
+    }
+
+    private fun copyBuildLogToClipboard(): String {
         val text = BuildService.logText(this).ifEmpty { "Journal de construction vide." }
         val clipboard = getSystemService(ClipboardManager::class.java)
-        if (clipboard != null) {
+        return if (clipboard != null) {
             clipboard.setPrimaryClip(ClipData.newPlainText("Journal de construction", text))
-            Toast.makeText(this, "Journal copié dans le presse-papiers.", Toast.LENGTH_SHORT).show()
+            "Journal copié dans le presse-papiers."
         } else {
-            Toast.makeText(this, "Presse-papiers indisponible.", Toast.LENGTH_SHORT).show()
+            "Presse-papiers indisponible."
         }
     }
 
@@ -466,7 +475,18 @@ class MainActivity : Activity(), LauncherHost {
 
     override fun launcherOpenLegacy() = show(Screen.LEGACY_HOME)
 
-    override fun launcherPlay() = openGame()
+    override fun launcherPlay(): String {
+        if (!canManageAllFilesAccess()) {
+            runOnUiThread { showAllFilesAccessDialog() }
+            return "permission"
+        }
+        if (!BuildService.gameCodePresent(this)) {
+            runOnUiThread { startBuild(fromLauncher = true) }
+            return "build"
+        }
+        runOnUiThread { startActivity(Intent(this, GameActivity::class.java)) }
+        return "launch"
+    }
 
     override fun launcherVersionName(): String = versionName
 
@@ -520,6 +540,55 @@ class MainActivity : Activity(), LauncherHost {
     override fun launcherIsFullscreen(): Boolean = immersive
 
     override fun launcherSetFullscreen(on: Boolean) = applyImmersive(on)
+
+    override fun launcherSettings(): String {
+        val root = JSONObject(GameSettingsSection.schemaJson(this))
+        root.put(
+            "app",
+            JSONObject()
+                .put("keepScreenOn", store.keepScreenOn)
+                .put("animations", store.animations)
+                .put("audioExport", store.audioExport),
+        )
+        root.put("gameDir", GameDir.get(this))
+        return root.toString()
+    }
+
+    override fun launcherSetSetting(id: String, value: String): Boolean {
+        val on = value == "1" || value.equals("true", ignoreCase = true)
+        when (id) {
+            "app.keepScreenOn" -> {
+                runOnUiThread { store.keepScreenOn = on; applySettings() }
+                return true
+            }
+            "app.animations" -> {
+                runOnUiThread { store.animations = on; applySettings() }
+                return true
+            }
+            "app.audioExport" -> {
+                runOnUiThread { store.audioExport = on; applySettings() }
+                return true
+            }
+        }
+        return GameSettingsSection.writeSetting(this, id, value)
+    }
+
+    override fun launcherBuildState(): String {
+        return JSONObject()
+            .put("state", BuildService.getState())
+            .put("percent", BuildService.getPercent())
+            .put("step", BuildService.getStep())
+            .put("error", BuildService.getError())
+            .put("running", BuildService.isRunning())
+            .put("codePresent", BuildService.gameCodePresent(this))
+            .toString()
+    }
+
+    override fun launcherStartBuild() {
+        startBuild(fromLauncher = true)
+    }
+
+    override fun launcherCopyBuildLog(): String = copyBuildLogToClipboard()
 
     private fun refreshLauncher(kind: String) {
         launcherView?.evaluateJavascript("window.RL&&RL.refresh('$kind');", null)
@@ -604,7 +673,18 @@ class MainActivity : Activity(), LauncherHost {
     }
 
     private fun applyAudioExportEnv() {
-        if (!store.audioExport) return
+        if (!store.audioExport) {
+            // Désactivé : efface les variables pour qu'aucune capture ni fichier ne soit créé,
+            // même si l'option vient d'être désactivée dans la même session.
+            try {
+                Os.setenv("LARECOMP_AUDIO_WAV", "", true)
+                Os.setenv("LARECOMP_AUDIO_TAPS", "0", true)
+                Os.setenv("LARECOMP_AUDIO_TAPS_DIR", "", true)
+            } catch (_: Exception) {
+                // setenv échoue rarement sur ces clés
+            }
+            return
+        }
         try {
             val external = Environment.getExternalStorageDirectory() ?: return
             val dir = File(external, "Download")

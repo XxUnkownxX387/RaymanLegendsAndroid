@@ -574,3 +574,34 @@ relancer l'application ; **Salon** = à la création/rejointe d'un salon coop.
 | coop_map_off | Masque les joueurs sur la carte | Non |
 | coop_enemyhp | Vie des ennemis (hôte) | Salon |
 | coop_port | Port réseau | Salon |
+
+## Lanceur WebView embarqué (maquette intégrée)
+
+La maquette HTML du lanceur est intégrée en trois étapes sur `test/tls-suspect` :
+
+1. **Affichage** (`f97d2a2`) : `app/src/main/assets/launcher/index.html` embarqué dans une
+   WebView (`LauncherWebView.kt`), polices Saira locales (`fonts/*.woff2`, licence OFL dans
+   `assets/licenses/`), aucune ressource distante. L'ancien écran natif reste accessible via
+   « Ancien écran » (`Screen.LEGACY_HOME`) et conserve ses écrans (`Screens.home`, réglages,
+   construction, diagnostic).
+2. **Branchements réels** : pont JavaScript `window.RayLegends` (`LauncherHost`) branché sur
+   Android : `Jouer` lance `GameActivity` ou démarre `BuildService`, version réelle, dossier du
+   jeu (`exefs/main` + `romfs/`), journal de diagnostic avec export, bascule plein écran
+   immersive, sélecteur de fichiers Android pour galerie/musique. Thèmes, galerie, personnage,
+   musique et son sont conservés localement (`localStorage`/IndexedDB). L'avertissement
+   « main non reconnu » est retiré : un build inconnu affiche seulement son identifiant.
+3. **Réglages complets et construction** :
+   - `GameSettingsSection.schemaJson` / `writeSetting` exposent tout `GameSettingsSchema.GROUPS`
+     (mêmes clés/valeurs `raylegends.ini` que le menu en jeu) et `SettingsStore`
+     (`keepScreenOn`, `animations`, `audioExport`) via `getSettings` / `setSetting` ;
+   - page Réglages dynamique par catégories avec champ de recherche, thème/musique conservés ;
+   - écran de construction dans le lanceur (progression, étape, erreur, Réessayer, Copier le
+     journal, Retour, Lancer le jeu à la fin) relié à `BuildService` (`getBuildState`,
+     `startBuild`, `copyBuildLog`) ;
+   - `TEST_MANETTES`, boutons de test clavier, fausses données et simulation de lancement
+     retirés ; `audioExport` désactivé efface `LARECOMP_AUDIO_*` pour ne créer aucune capture.
+
+Validation locale : `python3 -m unittest discover -s tests` (180 tests OK, 1 skip),
+`python3 scripts/rlcheck.py` OK, `./gradlew :app:compileDebugKotlin` OK. Validation matérielle
+restante (pas d'ADB ici) : parcours tactile réel, sélecteur de fichiers, manettes, plein écran,
+construction puis lancement du jeu.

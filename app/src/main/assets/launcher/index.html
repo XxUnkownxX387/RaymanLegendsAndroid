@@ -312,7 +312,6 @@ body{overscroll-behavior:none}
 #app #ed input{height:30px}
 #app #ed.min{border:0;pointer-events:none}#app #ed.min :is(button,input):not(#voir){display:none}#app #ed.min #voir{pointer-events:auto}
 #app.editing .menu,#app.editing #news{visibility:visible;opacity:.45}
-body:has(#app.editing) #tests{display:none!important}
 
 #legacy{position:absolute;left:28px;bottom:16px;z-index:6;height:32px;padding:0 14px;border-radius:16px;background:#101116b8;border:1px solid #ffffff44;font:600 12px Saira;color:var(--paper)}
 #legacy:hover,#legacy:focus-visible{border-color:var(--a);color:var(--a)}
@@ -324,6 +323,42 @@ body:has(#app.editing) #tests{display:none!important}
 #logStatus{display:block;font:600 12px/1.4 Saira;margin:0 0 10px;opacity:.85}
 #logRows{margin-top:12px}
 .logline{font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;padding:3px 0;color:#d7d9e0;border-bottom:1px solid #ffffff12}
+
+#setSearch{width:520px;height:38px;margin:0 0 12px;padding:0 14px;border-radius:19px;border:1px solid #ffffff33;background:#ffffff12;color:var(--paper);font:600 13px Saira;outline:none}
+#setSearch:focus{border-color:var(--a)}
+#setEmpty{display:none;margin:8px 0 12px;font:600 12px Saira;color:#ffffffaa}
+#setEmpty.on{display:block}
+.sgroupwrap{margin:0 0 4px}
+.sgroup{margin:14px 0 6px;font:800 11px/1 Saira;letter-spacing:.1em;text-transform:uppercase;color:var(--a)}
+.srow{display:flex;align-items:center;justify-content:space-between;gap:12px;width:520px;min-height:52px;margin-bottom:8px;padding:8px 14px;background:#ffffff12;border-left:4px solid var(--a)}
+.srow .st{min-width:0;flex:1}
+.srow .st b{display:block;font:700 13px/1.2 Saira}
+.srow .st small{display:block;margin-top:2px;font:500 10px/1.25 Saira;opacity:.72}
+.rst{margin-left:4px;color:var(--a);font:600 10px Saira;white-space:nowrap}
+.srow select,.srow input.txt{width:136px;height:34px;border-radius:17px;border:1px solid #ffffff33;background:#ffffff18;color:var(--paper);font:700 12px Saira;padding:0 10px;outline:none}
+.srow select option{background:#101116;color:#f2f2ee}
+.srow select:focus,.srow input.txt:focus{border-color:var(--a)}
+.srow .sw{flex:0 0 100px;height:34px;border-radius:17px;background:#ffffff22;color:var(--paper);font:700 12px Saira}
+.srow .sw.on{background:var(--a);color:var(--ink)}
+.buildbox{margin-left:60px;width:560px;max-width:calc(100% - 96px)}
+.pbar{height:18px;border-radius:9px;background:#ffffff18;overflow:hidden;border:1px solid #ffffff22}
+.pbar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2dd4bf,var(--a));transition:width .3s}
+.pinfo{display:flex;justify-content:space-between;gap:12px;margin:10px 0 0;font:700 13px Saira}
+.pinfo b{color:var(--a)}
+.berr{display:none;margin:10px 0 0;color:#ff6b6b;font:600 12px/1.35 Saira;white-space:pre-wrap}
+.berr.on{display:block}
+.bhint{margin:14px 0;color:#ffffffaa;font:500 11px/1.45 Saira}
+.bacts{display:flex;flex-wrap:wrap;gap:8px}
+.bacts .add{margin:0;height:42px;padding:0 18px;font-size:13px;border-radius:21px}
+.bacts .add.ghost{background:#ffffff1f;color:var(--paper)}
+.bacts .add[disabled]{opacity:.45;pointer-events:none}
+.bacts #buildLaunch{display:none}.bacts #buildLaunch.on{display:inline-block}
+#buildMsg{display:block;min-height:18px;margin-top:10px;font:600 12px Saira;color:var(--a)}
+#app.g #setSearch{width:100%;border-radius:0;transform:skewX(-12deg)}
+#app.g .srow{width:auto;background:linear-gradient(90deg,#ffffff14,#0000)}
+#app.g .srow .sw,#app.g .srow select,#app.g .srow input.txt{border-radius:0;transform:skewX(-12deg)}
+#app.g .buildbox{margin-left:0;width:100%;max-width:100%}
+#app.g .bacts .add{transform:skewX(-12deg);border-radius:0}
 </style></head><body>
 <div id="app">
 <div class="layer" style="--d:-.5px"><div class="bg sky on"></div><div class="bg"></div><div class="bg"></div></div>
@@ -341,9 +376,10 @@ body:has(#app.editing) #tests{display:none!important}
 <button class="tile in" style="--i:5" data-p="log"><b>Journal</b><small>Historique</small></button>
 </div></section>
 <section class="page" id="gal"><h2>Galerie</h2><button class="add" id="pick">Choisir jusqu’à 6 images</button><button class="add" id="reset">Fond d’origine</button><button class="add" id="pickh">Personnage</button> <button class="add" id="edit">Modifier</button> <button class="add" id="delh">Retirer le personnage</button><div class="thumbs" id="thumbs"></div></section>
-<section class="page" id="set"><h2>Réglages</h2><div id="setRows"></div><div class="row in" style="--i:6">Thème<button id="theme"></button></div><div class="row in" style="--i:7">Musique<button id="music">Désactivé</button></div><div class="row in" style="--i:8">Ma musique<button id="own">Choisir</button></div></section>
+<section class="page" id="set"><h2>Réglages</h2><div id="setRows"><input id="setSearch" type="search" placeholder="Rechercher un réglage…" aria-label="Rechercher un réglage"><div id="setEmpty">Aucun réglage ne correspond à cette recherche.</div><div id="setList"></div></div><div class="row in" style="--i:6">Thème<button id="theme"></button></div><div class="row in" style="--i:7">Musique<button id="music">Désactivé</button></div><div class="row in" style="--i:8">Ma musique<button id="own">Choisir</button></div></section>
 <section class="page" id="dir"><h2>Dossier</h2><div id="dirRows"></div><button class="add" id="chooseDir">Choisir le dossier du jeu</button></section>
 <section class="page" id="log"><h2>Journal</h2><button class="add" id="exportLog">Exporter le journal</button><div id="logStatus"></div><div id="logRows"></div></section>
+<section class="page" id="build"><h2>Construction du jeu</h2><div class="buildbox"><div class="pbar"><i id="buildBar"></i></div><div class="pinfo"><span id="buildStep">Préparation…</span><b id="buildPct">0 %</b></div><p class="berr" id="buildError"></p><p class="bhint">La compilation peut prendre plusieurs minutes. Vous pouvez laisser l'écran s'éteindre : le service continue.</p><div class="bacts"><button class="add" id="buildRetry">Réessayer</button><button class="add" id="buildCopy">Copier le journal</button><button class="add" id="buildLaunch">Lancer le jeu</button><button class="add ghost" id="buildBack">Retour</button></div><small id="buildMsg"></small></div></section>
 <div class="wipe" style="background:var(--a)"></div><div class="wipe" style="background:var(--paper)"></div><div class="wipe" style="background:var(--ink)"></div>
 <div id="boot"><s></s><s></s><div class="ui"><u></u><i></i><i></i><i></i><em></em><em></em><b>Mon portage</b><div class="bar"></div><p><span style="animation-delay:.6s">Alimentation… OK</span><span style="animation-delay:1.2s">Affichage… OK</span><span style="animation-delay:1.8s">Fichiers du jeu… OK</span><span style="animation-delay:2.4s">Système prêt</span></p></div></div>
 <div id="ed"></div><button id="full" style="position:absolute;right:16px;bottom:12px;z-index:5;height:40px;padding:0 16px;border-radius:20px;background:#101116cc;border:1px solid var(--a);font-weight:600">⛶ Plein écran</button>
@@ -462,7 +498,7 @@ function wipe(swap){
  document.querySelectorAll('.wipe').forEach((w,i)=>w.animate(app.classList.contains('g')?['-30% 0,-30% 0,-60% 100%,-60% 100%','-30% 0,160% 0,130% 100%,-60% 100%','-30% 0,160% 0,130% 100%,-60% 100%','160% 0,160% 0,130% 100%,130% 100%'].map((c,k)=>({clipPath:`polygon(${c})`,offset:[0,.45,.55,1][k]})):[{transform:'translateX(-115%) skewX(-16deg)'},{transform:'translateX(0) skewX(-16deg)',offset:.45},{transform:'translateX(0) skewX(-16deg)',offset:.55},{transform:'translateX(115%) skewX(-16deg)'}],{duration:900,delay:i*70,easing:'cubic-bezier(.7,0,.3,1)'}));
  setTimeout(swap,520);setTimeout(()=>busy=false,1050);
 }
-const show=id=>wipe(()=>{document.querySelectorAll('.page').forEach(p=>p.classList.toggle('open',p.id===id));$('home').style.display=id?'none':'';if(id==='dir')loadDir();if(id==='log')loadLog();if(id==='set'&&window.RL&&window.RL.loadSet)window.RL.loadSet()});
+const show=id=>wipe(()=>{document.querySelectorAll('.page').forEach(p=>p.classList.toggle('open',p.id===id));$('home').style.display=id?'none':'';if(id==='dir')loadDir();if(id==='log')loadLog();if(id==='set')loadSet();if(id==='build')loadBuild();else stopBuildPoll()});
 document.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>show(b.dataset.p));
 document.querySelectorAll('.page').forEach(p=>{const b=document.createElement('button');b.className='back';b.innerHTML='<span>←</span>';b.setAttribute('aria-label','Retour');b.onclick=()=>show('');p.append(b)});
 const [sky,a,b]=document.querySelectorAll('.bg');let pics=[],n=0,cur=sky;
@@ -477,7 +513,8 @@ $('file').onchange=async e=>{const f=[...e.target.files].slice(0,6);if(!f.length
 $('play').onclick=()=>{
  if(busy)return;
  sfx('play');
- call('play');
+ const action=call('play');
+ if(action==='build')show('build');
 };
 // personnage
 let hero='';try{hero=localStorage.getItem('hero')||''}catch(e){}
@@ -578,7 +615,96 @@ function loadLog(){
  if(st)st.textContent=data.source?('Source : '+data.source):'Aucun journal de jeu pour le moment.';
  rows.innerHTML=(data.lines||[]).map(l=>`<div class="logline">${esc(l)}</div>`).join('');
 }
-window.RL={refresh:k=>{if(k==='dir')loadDir();else if(k==='log')loadLog();else if(k==='set'&&window.RL.loadSet)window.RL.loadSet();}};
+let setData=null;
+const norm=s=>String(s??'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+function setRowHtml(s,group){
+ const id=esc(s.id),title=esc(s.title),desc=esc(s.desc);
+ let ctrl='';
+ if(s.kind==='bool'){ctrl=`<button class="sw ${s.on?'on':''}" data-id="${id}" data-kind="bool" aria-pressed="${s.on?'true':'false'}">${s.on?'Activé':'Désactivé'}</button>`}
+ else if(s.kind==='choice'){
+  const val=String(s.value??'');
+  const opts=Array.isArray(s.options)?s.options:[];
+  const known=opts.some(o=>String(o.value)===val);
+  ctrl=`<select data-id="${id}" data-kind="choice" aria-label="${title}">${known?'':`<option value="${esc(val)}" selected>${esc(val)}</option>`}${opts.map(o=>`<option value="${esc(o.value)}" ${String(o.value)===val?'selected':''}>${esc(o.label)}</option>`).join('')}</select>`;
+ } else {
+  ctrl=`<input class="txt" data-id="${id}" data-kind="text" aria-label="${title}" value="${esc(s.value??'')}">`;
+ }
+ const restart=s.restart?'<span class="rst">↻ redémarrage</span>':'';
+ const q=esc(norm([group,s.title,s.desc].join(' ')));
+ return `<div class="srow" data-q="${q}"><div class="st"><b>${title}${restart}</b><small>${desc}</small></div>${ctrl}</div>`;
+}
+function loadSet(){
+ const data=parseCall('getSettings');
+ const wrap=$('setList');if(!wrap)return;
+ setData=data;
+ if(!data||typeof data!=='object'){wrap.innerHTML='<div class="empty">Réglages indisponibles.</div>';return}
+ const app=data.app||{};
+ const appSettings=[
+  {id:'app.keepScreenOn',title:'Maintenir l’écran allumé',desc:'Empêche la veille pendant le menu.',kind:'bool',on:!!app.keepScreenOn},
+  {id:'app.animations',title:'Animations de l’interface',desc:'Halos, particules, emblème et transitions.',kind:'bool',on:!!app.animations},
+  {id:'app.audioExport',title:'Exporter 20 s de PCM (audren)',desc:'Écrit 20 s de la sortie audren en .wav dans Téléchargements.',kind:'bool',on:!!app.audioExport}
+ ];
+ const groups=[{name:'Application',settings:appSettings}].concat(Array.isArray(data.groups)?data.groups:[]);
+ wrap.innerHTML=groups.map(g=>`<div class="sgroupwrap"><div class="sgroup">${esc(g.name)}</div>${(g.settings||[]).map(s=>setRowHtml(s,g.name)).join('')}</div>`).join('');
+ applySetFilter();
+}
+function applySetFilter(){
+ const inp=$('setSearch');const q=norm(inp?inp.value:'');
+ let any=false;
+ document.querySelectorAll('#setList .sgroupwrap').forEach(g=>{
+  let shown=0;
+  g.querySelectorAll('.srow').forEach(r=>{
+   const hit=!q||(r.dataset.q||'').includes(q);
+   r.style.display=hit?'':'none';
+   if(hit)shown++;
+  });
+  g.style.display=shown?'':'none';
+  if(shown)any=true;
+ });
+ const empty=$('setEmpty');if(empty)empty.classList.toggle('on',!any&&!!q);
+}
+$('setSearch').oninput=applySetFilter;
+$('setList').addEventListener('click',e=>{
+ const b=e.target.closest&&e.target.closest('button.sw');if(!b)return;
+ const on=!b.classList.contains('on');
+ const ok=call('setSetting',b.dataset.id,on?'1':'0');
+ if(ok){b.classList.toggle('on',on);b.textContent=on?'Activé':'Désactivé';b.setAttribute('aria-pressed',on?'true':'false');sfx(on?'on':'off')}
+});
+$('setList').addEventListener('change',e=>{
+ const el=e.target.closest&&e.target.closest('[data-id]');if(!el)return;
+ const ok=call('setSetting',el.dataset.id,el.value);
+ if(!ok)loadSet();
+});
+let buildTimer=null,buildMsgTimer=null;
+function stopBuildPoll(){if(buildTimer){clearInterval(buildTimer);buildTimer=null}}
+function paintBuild(st){
+ if(!$('buildBar'))return;
+ const state=Number(st.state||0),pct=Math.max(0,Math.min(100,Number(st.percent||0)));
+ $('buildBar').style.width=pct+'%';
+ $('buildPct').textContent=pct+' %';
+ $('buildStep').textContent=state===2?'Terminé':state===3?'Échec':(st.step||'Préparation…');
+ const err=$('buildError');
+ if(state===3){err.textContent=st.error||'La construction du code du jeu a échoué.';err.classList.add('on')}else{err.textContent='';err.classList.remove('on')}
+ $('buildRetry').disabled=(state===1);
+ const launch=$('buildLaunch');if(launch)launch.classList.toggle('on',state===2);
+}
+function pollBuild(){
+ const st=parseCall('getBuildState');if(!st)return;
+ paintBuild(st);
+ if(Number(st.state)===1){if(!buildTimer)buildTimer=setInterval(pollBuild,400)}
+ else stopBuildPoll();
+}
+function loadBuild(){
+ const st=parseCall('getBuildState')||{};
+ paintBuild(st);
+ stopBuildPoll();
+ if(Number(st.state||0)===1){buildTimer=setInterval(pollBuild,400)}
+}
+$('buildRetry').onclick=()=>{call('startBuild');const m=$('buildMsg');if(m)m.textContent='Construction relancée…';loadBuild()};
+$('buildCopy').onclick=()=>{const msg=call('copyBuildLog');const m=$('buildMsg');if(m){m.textContent=msg||'Journal copié.';clearTimeout(buildMsgTimer);buildMsgTimer=setTimeout(()=>{m.textContent=''},4000)}};
+$('buildLaunch').onclick=()=>{const action=call('play');if(action==='build')show('build')};
+$('buildBack').onclick=()=>show('');
+window.RL={refresh:k=>{if(k==='dir')loadDir();else if(k==='log')loadLog();else if(k==='set')loadSet();else if(k==='build'){if($('build')&&$('build').classList.contains('open'))loadBuild();else show('build')}}};
 $('chooseDir').onclick=()=>{call('chooseGameDir')};
 $('legacy').onclick=()=>{call('openLegacy')};
 $('exportLog').onclick=()=>{const msg=call('exportLog');if(msg&&$('logStatus'))$('logStatus').textContent=msg};

@@ -16,7 +16,7 @@ import android.webkit.WebViewClient
 /** Fonctionnalités Android exposées au lanceur WebView. */
 interface LauncherHost {
     fun launcherOpenLegacy()
-    fun launcherPlay()
+    fun launcherPlay(): String
     fun launcherVersionName(): String
     fun launcherVersionLine(): String
     fun launcherGameDirInfo(): String
@@ -25,6 +25,11 @@ interface LauncherHost {
     fun launcherExportLog(): String
     fun launcherIsFullscreen(): Boolean
     fun launcherSetFullscreen(on: Boolean)
+    fun launcherSettings(): String
+    fun launcherSetSetting(id: String, value: String): Boolean
+    fun launcherBuildState(): String
+    fun launcherStartBuild()
+    fun launcherCopyBuildLog(): String
 }
 
 /**
@@ -122,9 +127,7 @@ class LauncherWebView(
         }
 
         @JavascriptInterface
-        fun play() {
-            post { host.launcherPlay() }
-        }
+        fun play(): String = host.launcherPlay()
 
         @JavascriptInterface
         fun getVersionName(): String = host.launcherVersionName()
@@ -153,6 +156,23 @@ class LauncherWebView(
         fun setFullscreen(on: Boolean) {
             post { host.launcherSetFullscreen(on) }
         }
+
+        @JavascriptInterface
+        fun getSettings(): String = host.launcherSettings()
+
+        @JavascriptInterface
+        fun setSetting(id: String, value: String): Boolean = host.launcherSetSetting(id, value)
+
+        @JavascriptInterface
+        fun getBuildState(): String = host.launcherBuildState()
+
+        @JavascriptInterface
+        fun startBuild() {
+            post { host.launcherStartBuild() }
+        }
+
+        @JavascriptInterface
+        fun copyBuildLog(): String = host.launcherCopyBuildLog()
     }
 
     companion object {
