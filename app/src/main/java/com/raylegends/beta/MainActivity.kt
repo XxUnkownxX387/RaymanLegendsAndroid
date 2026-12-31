@@ -781,6 +781,11 @@ class MainActivity : Activity(), LauncherHost {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
     override fun onDestroy() {
         launcherView?.destroyLauncher()
         launcherView = null
