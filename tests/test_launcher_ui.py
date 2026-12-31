@@ -234,14 +234,17 @@ class LauncherUiTests(unittest.TestCase):
         self.assertIn("override fun onWindowFocusChanged(hasFocus: Boolean)", self.main)
         self.assertIn("hideSystemBars()", self.main)
         self.assertIn("WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE", self.main)
-        # Pages WebView : #backdrop plein écran + #app ajustée hors encoche via getInsets.
+        # Pages WebView : #backdrop plein écran + #app remplissant 100% de l'écran physique.
         self.assertIn("viewport-fit=cover", self.index)
         self.assertIn('<div id="backdrop"></div>', self.index)
         self.assertIn("function syncBackdrop()", self.index)
-        self.assertIn("const fit=()=>{const i=safeInsets()", self.index)
+        self.assertIn("const fit=()=>{", self.index)
+        self.assertIn("Math.max(vw/915, vh/412)", self.index)
         self.assertIn("getInsets", self.index)
-        self.assertIn('setProperty(\'--ox\'', self.index)
-        self.assertIn('setProperty(\'--oy\'', self.index)
+        self.assertIn('--safe-l', self.index)
+        self.assertIn('--safe-t', self.index)
+        self.assertIn('--safe-r', self.index)
+        self.assertIn('--safe-b', self.index)
         self.assertIn("override fun launcherSafeInsets(): String", self.main)
         self.assertIn('JSONObject()', self.main)
 
