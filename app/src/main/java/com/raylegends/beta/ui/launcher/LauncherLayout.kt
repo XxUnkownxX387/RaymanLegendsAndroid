@@ -1,8 +1,9 @@
 package com.raylegends.beta.ui.launcher
 
-import android.graphics.Paint
 import android.graphics.RectF
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.max
+import kotlin.math.min
 
 enum class LauncherAction { PLAY, GAL, SET, DIR, LOG, HERO, FULLSCREEN, LEGACY }
 
@@ -12,9 +13,6 @@ data class LauncherGeometry(
     val set: RectF,
     val dir: RectF,
     val log: RectF,
-    val fullOff: RectF,
-    val fullOn: RectF,
-    val legacy: RectF,
 ) {
     fun tile(action: LauncherAction): RectF? = when (action) {
         LauncherAction.PLAY -> play
@@ -26,14 +24,64 @@ data class LauncherGeometry(
     }
 }
 
+/** Marges de sécurité (encoche et barres système) dans l'unité demandée par l'appelant. */
+data class LauncherInsets(
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 0f,
+    val bottom: Float = 0f,
+)
+
+/** Transformation entre les coordonnées logiques 915×412 et l'écran. */
+data class LauncherFraming(
+    val scale: Float,
+    val offsetX: Float,
+    val offsetY: Float,
+)
+
 /**
- * Coordonnées logiques 915×412 exactement reprises de la maquette HTML pour les
- * cinq tuiles et les deux boutons flottants. Mis en cache : aucune allocation
- * pendant le dessin ou les tests de collision.
+ * Calcule le cadrage du lanceur :
+ * - [cover] remplit tout l'écran (fond, aucune bande noire) ;
+ * - [fit] tient dans la zone sûre (textes, boutons et scène hors encoche).
+ */
+object LauncherViewport {
+    const val LOGICAL_W = 915f
+    const val LOGICAL_H = 412f
+
+    fun cover(width: Float, height: Float): LauncherFraming {
+        if (width <= 0f || height <= 0f) return LauncherFraming(0f, 0f, 0f)
+        val scale = max(width / LOGICAL_W, height / LOGICAL_H)
+        return LauncherFraming(
+            scale = scale,
+            offsetX = (width - LOGICAL_W * scale) / 2f,
+            offsetY = (height - LOGICAL_H * scale) / 2f,
+        )
+    }
+
+    fun fit(width: Float, height: Float, insets: LauncherInsets): LauncherFraming {
+        if (width <= 0f || height <= 0f) return LauncherFraming(0f, 0f, 0f)
+        val safeW = max(1f, width - insets.left - insets.right)
+        val safeH = max(1f, height - insets.top - insets.bottom)
+        val scale = min(safeW / LOGICAL_W, safeH / LOGICAL_H)
+        return LauncherFraming(
+            scale = scale,
+            offsetX = insets.left + (safeW - LOGICAL_W * scale) / 2f,
+            offsetY = insets.top + (safeH - LOGICAL_H * scale) / 2f,
+        )
+    }
+
+    fun toLogical(framing: LauncherFraming, x: Float, y: Float): Pair<Float, Float> {
+        if (framing.scale <= 0f) return 0f to 0f
+        return ((x - framing.offsetX) / framing.scale) to ((y - framing.offsetY) / framing.scale)
+    }
+}
+
+/**
+ * Coordonnées logiques 915×412 reprises de la maquette HTML pour les cinq tuiles.
+ * Mis en cache : aucune allocation pendant le dessin ou les tests de collision.
  */
 object LauncherLayout {
     private val cache = ConcurrentHashMap<String, LauncherGeometry>()
-    private val measure = Paint(Paint.ANTI_ALIAS_FLAG)
 
     fun geometry(style: LauncherStyle, theme: LauncherTheme): LauncherGeometry {
         val key = style.key + "|" + theme.id
@@ -107,40 +155,6 @@ object LauncherLayout {
                 }
             }
         }
-        // Largeur des boutons flottants mesurée avec la police par défaut, comme le ferait le DOM.
-        val fullSize = if (style == LauncherStyle.GACHA) 11f else 14f
-        val fullPadding = if (style == LauncherStyle.GACHA || style == LauncherStyle.BLEU && themeId == "b1") 14f else 16f
-        measure.textSize = fullSize
-        val fullOffW = measure.measureText("⛶ Plein écran") + fullPadding * 2f
-        val fullOnW = measure.measureText("Quitter le plein écran") + fullPadding * 2f
-        val fullOff = RectF()
-        val fullOn = RectF()
-        when (style) {
-            LauncherStyle.NORMAL -> {
-                fullOff.set(915f - 16f - fullOffW, 360f, 915f - 16f, 400f)
-                fullOn.set(915f - 16f - fullOnW, 360f, 915f - 16f, 400f)
-            }
-            LauncherStyle.GACHA -> {
-                fullOff.set(915f - 124f - fullOffW, 14f, 915f - 124f, 46f)
-                fullOn.set(915f - 124f - fullOnW, 14f, 915f - 124f, 46f)
-            }
-            LauncherStyle.VERT -> {
-                fullOff.set(915f - 120f - fullOffW, 17f, 915f - 120f, 57f)
-                fullOn.set(915f - 120f - fullOnW, 17f, 915f - 120f, 57f)
-            }
-            LauncherStyle.BLEU -> {
-                val h = if (themeId == "b1") 34f else 40f
-                fullOff.set(915f - 24f - fullOffW, 14f, 915f - 24f, 14f + h)
-                fullOn.set(915f - 24f - fullOnW, 14f, 915f - 24f, 14f + h)
-            }
-        }
-        measure.textSize = 12f
-        val legacyW = measure.measureText("Ancien écran") + 28f
-        val legacy = if (style == LauncherStyle.GACHA) {
-            RectF(24f, 412f - 14f - 32f, 24f + legacyW, 412f - 14f)
-        } else {
-            RectF(28f, 412f - 16f - 32f, 28f + legacyW, 412f - 16f)
-        }
-        return LauncherGeometry(play, tiles[0], tiles[1], tiles[2], tiles[3], fullOff, fullOn, legacy)
+        return LauncherGeometry(play, tiles[0], tiles[1], tiles[2], tiles[3])
     }
 }

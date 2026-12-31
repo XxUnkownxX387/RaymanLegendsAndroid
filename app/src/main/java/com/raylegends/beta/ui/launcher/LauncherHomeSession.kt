@@ -100,7 +100,8 @@ class LauncherHomeSession(
     var mediaGeneration by mutableIntStateOf(0)
         private set
 
-    var fullscreen by mutableStateOf(actions.isFullscreen())
+    // Le lanceur occupe toujours tout l'écran : l'ancien bouton de bascule a été retiré.
+    var fullscreen by mutableStateOf(true)
         private set
 
     var pressedTile by mutableStateOf<String?>(null)
@@ -365,9 +366,6 @@ class LauncherHomeSession(
 
     private fun hitAction(x: Float, y: Float): LauncherAction? {
         val geom = geometry()
-        val full = if (fullscreen) geom.fullOn else geom.fullOff
-        if (full.contains(x, y)) return LauncherAction.FULLSCREEN
-        if (geom.legacy.contains(x, y)) return LauncherAction.LEGACY
         if (geom.play.contains(x, y)) return LauncherAction.PLAY
         if (geom.gal.contains(x, y)) return LauncherAction.GAL
         if (geom.set.contains(x, y)) return LauncherAction.SET
@@ -490,10 +488,10 @@ class LauncherHomeSession(
         val action = hitAction(x, y) ?: return
         when (action) {
             LauncherAction.FULLSCREEN -> {
-                fullscreen = !fullscreen
-                actions.setFullscreen(fullscreen)
+                fullscreen = true
+                actions.setFullscreen(true)
             }
-            LauncherAction.LEGACY -> actions.onOpenLegacy()
+            LauncherAction.LEGACY -> Unit
             LauncherAction.HERO -> heroClick(now)
             else -> tilePress(action, now)
         }
@@ -632,8 +630,8 @@ class LauncherHomeSession(
     }
 
     fun toggleFullscreen() {
-        fullscreen = !fullscreen
-        actions.setFullscreen(fullscreen)
+        fullscreen = true
+        actions.setFullscreen(true)
     }
 
     fun cycleThemeForTestsOrFuture() {

@@ -30,6 +30,9 @@ interface LauncherHost {
     fun launcherBuildState(): String
     fun launcherStartBuild()
     fun launcherCopyBuildLog(): String
+    fun launcherImportState(state: String): Boolean
+    fun launcherSafeInsets(): String
+    fun launcherClosePage()
 }
 
 /**
@@ -47,6 +50,9 @@ class LauncherWebView(
 ) : WebView(activity) {
 
     private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
+    private var pageLoaded = false
+    private var pendingPage: String? = null
+    private val pendingScripts = ArrayDeque<String>()
 
     init {
         setBackgroundColor(Color.parseColor("#101116"))
@@ -66,6 +72,18 @@ class LauncherWebView(
             ): Boolean {
                 val url = request?.url?.toString() ?: return true
                 return !url.startsWith(ASSET_PREFIX)
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                pageLoaded = true
+                pendingPage?.let { page ->
+                    pendingPage = null
+                    evaluateJavascript("window.RL&&RL.show('$page');", null)
+                }
+                while (pendingScripts.isNotEmpty()) {
+                    evaluateJavascript(pendingScripts.removeFirst(), null)
+                }
             }
         }
         webChromeClient = object : WebChromeClient() {
@@ -111,9 +129,54 @@ class LauncherWebView(
         return true
     }
 
+    /** Affiche une page de la maquette (gal/set/dir/log/build), même avant la fin du chargement. */
+    fun showPage(page: String) {
+        if (page.isBlank()) return
+        if (pageLoaded) {
+            evaluateJavascript("window.RL&&RL.show('$page');", null)
+        } else {
+            pendingPage = page
+        }
+    }
+
+    fun evaluate(script: String) {
+        if (pageLoaded) evaluateJavascript(script, null) else pendingScripts.addLast(script)
+    }
+
+    /** Demande l'état courant (JSON) au JavaScript pour le synchroniser vers le natif. */
+    fun exportState(onState: (String?) -> Unit) {
+        if (!pageLoaded) {
+            onState(null)
+            return
+        }
+        evaluateJavascript("(window.RL&&RL.exportState)?RL.exportState():null") { raw ->
+            onState(decodeJsString(raw))
+        }
+    }
+
+    fun refresh(kind: String) {
+        evaluate("window.RL&&RL.refresh('$kind');")
+    }
+
+    fun requestFit() {
+        evaluate("window.RL&&RL.fit&&RL.fit();")
+    }
+
+    private fun decodeJsString(raw: String?): String? {
+        if (raw == null || raw == "null") return null
+        return try {
+            org.json.JSONObject("{\"v\":$raw}").optString("v").takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun destroyLauncher() {
         pendingFileCallback?.onReceiveValue(null)
         pendingFileCallback = null
+        pageLoaded = false
+        pendingPage = null
+        pendingScripts.clear()
         stopLoading()
         removeJavascriptInterface("RayLegends")
         destroy()
@@ -173,6 +236,17 @@ class LauncherWebView(
 
         @JavascriptInterface
         fun copyBuildLog(): String = host.launcherCopyBuildLog()
+
+        @JavascriptInterface
+        fun importState(state: String): Boolean = host.launcherImportState(state)
+
+        @JavascriptInterface
+        fun getInsets(): String = host.launcherSafeInsets()
+
+        @JavascriptInterface
+        fun closePage() {
+            post { host.launcherClosePage() }
+        }
     }
 
     companion object {

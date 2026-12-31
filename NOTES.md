@@ -623,3 +623,34 @@ construction puis lancement du jeu.
   et les bibliothèques Compose (ui, ui-graphics, foundation) sont autorisés.
 - Validation locale : `python3 -m unittest discover -s tests` (OK), `python3 scripts/rlcheck.py`
   OK, `./gradlew :app:compileDebugKotlin` OK. Validation matérielle (ADB) restante.
+
+### Étape 2 : accueil Compose, plein écran permanent et migration
+
+- **Accueil natif Compose** : `NativeLauncherHome.kt` affiche le renderer Canvas dans un
+  `Canvas` Compose ; l'état n'est lu qu'en phase de dessin, la boucle `withFrameNanos` est
+  annulée quand l'écran est caché ou en pause (`session.paused`), et les images/musique
+  personnelles sont chargées via `Dispatchers.IO` (`LauncherMediaLoader.load`).
+- **Boutons retirés** : plus de bouton « Quitter le plein écran » ni « Ancien écran » dans
+  l'accueil natif ni dans la maquette HTML ; l'ancien écran natif (`Screen.LEGACY_HOME`) reste
+  joignable par le pont (`launcherOpenLegacy`) comme repli.
+- **Plein écran permanent** : `LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS` (API 30+) /
+  `SHORT_EDGES`, `setDecorFitsSystemWindows(false)`, barres masquées en boucle (`onCreate`,
+  `onResume`, `onWindowFocusChanged`). `LauncherViewport.cover` remplit tout l'écran pour le
+  fond (aucune bande noire), `LauncherViewport.fit` tient la scène et les textes dans la zone
+  sûre hors encoche ; le tactile est reconverti par `toLogical`. Côté HTML, `#backdrop` est
+  plein écran et `#app` est positionnée/redimensionnée dans la zone sûre via `getInsets`.
+- **Musique** : la nappe synthétisée par défaut est supprimée ; sans fichier choisi, aucun
+  son n'est joué. L'option Musique on/off et « Ma musique » restent disponibles (fichier
+  utilisateur conservé dans IndexedDB `ownMusic`). Les bruitages d'interface restent actifs.
+- **Migration WebView → natif** : une WebView cachée 1×1 est chargée une seule fois tant que
+  `migratedFromWebView` est faux ; `collectState()` envoie `values`/`pics`/`hero`/`fx` via
+  `importState`, `MainActivity` les applique dans `LauncherStore` puis détruit la WebView.
+  `RL.exportState` synchronise ensuite l'état à chaque fermeture de page.
+- **Pages de repli** : Galerie, Réglages, Dossier, Journal et construction restent dans la
+  WebView (`openLauncherPage`/`closeLauncherPage` en overlay) ; la session native est mise en
+  pause pendant l'overlay (`LauncherHomeActions`, `RL.show`, `closePage`).
+- Tests : `tests/test_launcher_ui.py` couvre le pont, le plein écran/zone sûre, l'accueil
+  Compose, la migration/export et l'absence de musique par défaut.
+- Validation locale : `python3 -m unittest discover -s tests` (OK),
+  `python3 scripts/rlcheck.py` OK, `./gradlew :app:compileDebugKotlin` OK. Validation
+  matérielle (ADB) restante : tactile, encoche, plein écran réel, audio et sélecteurs.

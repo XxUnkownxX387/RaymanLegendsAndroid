@@ -1,8 +1,9 @@
-"""Contrats du lanceur WebView embarqué (`assets/launcher/index.html`).
+"""Contrats du lanceur (accueil natif Compose + pages WebView de repli).
 
-La maquette est affichée hors ligne dans une WebView et branchée sur le réel par le pont
-JavaScript `window.RayLegends` : jeu/construction, version, dossier, journal, plein écran,
-réglages complets avec recherche et écran de construction.
+L'accueil officiel est `NativeLauncherHome` (Canvas Compose). Les pages Galerie, Réglages,
+Dossier, Journal et construction restent dans `assets/launcher/index.html`, embarqué hors
+ligne et branché sur Android par le pont JavaScript `window.RayLegends`. L'état de la
+maquette est migré une fois vers `LauncherStore`, puis synchronisé à chaque retour de page.
 """
 
 from __future__ import annotations
@@ -20,6 +21,12 @@ MAIN_ACTIVITY = KOTLIN / "MainActivity.kt"
 LAUNCHER_WEBVIEW = KOTLIN / "ui" / "LauncherWebView.kt"
 SETTINGS_SECTION = KOTLIN / "ui" / "GameSettingsSection.kt"
 SCREENS = KOTLIN / "ui" / "Screens.kt"
+LAUNCHER_PKG = KOTLIN / "ui" / "launcher"
+NATIVE_HOME = LAUNCHER_PKG / "NativeLauncherHome.kt"
+RENDERER = LAUNCHER_PKG / "LauncherHomeRenderer.kt"
+LAYOUT = LAUNCHER_PKG / "LauncherLayout.kt"
+SESSION = LAUNCHER_PKG / "LauncherHomeSession.kt"
+THEME = LAUNCHER_PKG / "LauncherTheme.kt"
 GAME_DIR = KOTLIN / "GameDir.java"
 
 
@@ -36,6 +43,11 @@ class LauncherUiTests(unittest.TestCase):
         cls.settings = read(SETTINGS_SECTION)
         cls.screens = read(SCREENS)
         cls.game_dir = read(GAME_DIR)
+        cls.native_home = read(NATIVE_HOME)
+        cls.renderer = read(RENDERER)
+        cls.layout = read(LAYOUT)
+        cls.session = read(SESSION)
+        cls.theme = read(THEME)
 
     def test_launcher_is_embedded_offline(self) -> None:
         self.assertTrue(INDEX.is_file())
@@ -67,6 +79,9 @@ class LauncherUiTests(unittest.TestCase):
             "launcherBuildState(): String",
             "launcherStartBuild",
             "launcherCopyBuildLog(): String",
+            "launcherImportState(state: String): Boolean",
+            "launcherSafeInsets(): String",
+            "launcherClosePage()",
         ):
             self.assertIn(method, self.webview, f"pont absent de LauncherHost : {method}")
         for js_method in (
@@ -82,10 +97,22 @@ class LauncherUiTests(unittest.TestCase):
             "getBuildState()",
             "startBuild()",
             "copyBuildLog()",
+            "importState(state: String): Boolean",
+            "getInsets(): String",
+            "closePage()",
         ):
             self.assertIn(js_method, self.webview, f"méthode JS absente : {js_method}")
-        self.assertIn("class MainActivity : Activity(), LauncherHost", self.main)
+        self.assertIn(
+            "class MainActivity : ComponentActivity(), LauncherHost, LauncherHomeActions",
+            self.main,
+        )
         self.assertIn("override fun launcherPlay(): String", self.main)
+        self.assertIn("override fun launcherImportState(state: String): Boolean", self.main)
+        self.assertIn("override fun launcherSafeInsets(): String", self.main)
+        self.assertIn("override fun launcherClosePage()", self.main)
+        self.assertIn("fun importState(state: String): Boolean", self.webview)
+        self.assertIn("fun getInsets(): String", self.webview)
+        self.assertIn("fun closePage()", self.webview)
         self.assertIn("GameActivity::class.java", self.main)
         self.assertIn("BuildService.gameCodePresent(this)", self.main)
         self.assertIn("BuildService.start(this)", self.main)
@@ -171,9 +198,14 @@ class LauncherUiTests(unittest.TestCase):
         self.assertIn("if (fromLauncher) {\n            refreshLauncher(\"build\")", self.main)
 
     def test_old_native_screen_stays_reachable(self) -> None:
-        self.assertIn('<button id="legacy">Ancien écran</button>', self.index)
-        self.assertIn("$('legacy').onclick=()=>{call('openLegacy')};", self.index)
+        # Les boutons « Ancien écran » et « Quitter le plein écran » sont retirés de l'interface.
+        self.assertNotIn("Ancien écran", self.index)
+        self.assertNotIn('id="legacy"', self.index)
+        self.assertNotIn('id="full"', self.index)
+        self.assertNotIn("Quitter le plein", self.index)
+        # L'ancien écran natif reste joignable par le pont (repli), sans bouton visible.
         self.assertIn("override fun launcherOpenLegacy() = show(Screen.LEGACY_HOME)", self.main)
+        self.assertIn("override fun onOpenLegacy() = launcherOpenLegacy()", self.main)
         self.assertIn("LEGACY_HOME", self.screens)
         self.assertIn("fun home(", self.screens)
         self.assertIn("private fun homeLandscape(", self.screens)
@@ -196,10 +228,91 @@ class LauncherUiTests(unittest.TestCase):
             "restoreSong()",
         ):
             self.assertIn(token, self.index, f"persistance absente : {token}")
-        # Plein écran branché sur les barres système Android, pas sur l'API Fullscreen Web.
-        self.assertIn("fullscreenOn=!fullscreenOn", self.index)
-        self.assertIn("call('setFullscreen',fullscreenOn)", self.index)
+        # Plage de la musique : fichier utilisateur uniquement (IndexedDB `ownMusic`).
+        self.assertIn("let song,on=false,musicOn=false;", self.index)
+        self.assertIn("function play(){if(song)song.play().catch(()=>{})}", self.index)
+        self.assertIn("id=\"music\"", self.index)
+        self.assertIn("id=\"own\"", self.index)
+        # Aucune nappe de synthèse par défaut : le bloc musique ne crée pas d'oscillateur.
+        music_pos = self.index.index("// musique : uniquement")
+        bridge_pos = self.index.index("// pont Android + données réelles")
+        music_block = self.index[music_pos:bridge_pos]
+        self.assertNotIn("createOscillator", music_block)
+        self.assertNotIn("AudioContext", music_block)
+        self.assertNotIn("nappe de synthé", self.index)
+        # Plus de bascule plein écran dans la maquette : barres toujours masquées côté Android.
+        self.assertNotIn("fullscreenOn", self.index)
+        self.assertNotIn("call('setFullscreen'", self.index)
         self.assertNotIn("documentElement.requestFullscreen", self.index)
+
+    def test_fullscreen_permanent_and_safe_area(self) -> None:
+        # Android : ComponentActivity, encoche incluse (ALWAYS) et barres masquées en boucle.
+        self.assertIn("ComponentActivity()", self.main)
+        self.assertIn("LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS", self.main)
+        self.assertIn("LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES", self.main)
+        self.assertIn("window.setDecorFitsSystemWindows(false)", self.main)
+        self.assertIn("WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()", self.main)
+        self.assertIn("override fun onWindowFocusChanged(hasFocus: Boolean)", self.main)
+        self.assertIn("hideSystemBars()", self.main)
+        self.assertIn("WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE", self.main)
+        # Le fond couvre tout, la scène tient dans la zone sûre.
+        self.assertIn("fun cover(width: Float, height: Float)", self.layout)
+        self.assertIn("fun fit(width: Float, height: Float, insets: LauncherInsets)", self.layout)
+        self.assertIn("fun toLogical(framing: LauncherFraming", self.layout)
+        self.assertIn("LauncherViewport.cover(width, height)", self.renderer)
+        self.assertIn("LauncherViewport.fit(width, height, insets)", self.renderer)
+        self.assertIn("drawBackdrop", self.renderer)
+        self.assertNotIn("drawFloatingButtons", self.renderer)
+        self.assertNotIn("fullOff", self.layout)
+        self.assertNotIn("fullOn", self.layout)
+        # Pages WebView : #backdrop plein écran + #app ajustée hors encoche via getInsets.
+        self.assertIn("viewport-fit=cover", self.index)
+        self.assertIn('<div id="backdrop"></div>', self.index)
+        self.assertIn("function syncBackdrop()", self.index)
+        self.assertIn("const fit=()=>{const i=safeInsets()", self.index)
+        self.assertIn("getInsets", self.index)
+        self.assertIn('setProperty(\'--ox\'', self.index)
+        self.assertIn('setProperty(\'--oy\'', self.index)
+        self.assertIn("override fun launcherSafeInsets(): String", self.main)
+        self.assertIn('JSONObject()', self.main)
+
+    def test_native_home_compose_and_migration_bridge(self) -> None:
+        # Accueil natif Compose : dessin en phase draw, boucle avecFrameNanos, média hors fil UI.
+        self.assertIn("@Composable", self.native_home)
+        self.assertIn("Canvas(", self.native_home)
+        self.assertIn("withFrameNanos", self.native_home)
+        self.assertIn("Dispatchers.IO", self.native_home)
+        self.assertIn("LauncherMediaLoader.load", self.native_home)
+        self.assertIn("LauncherViewport.fit", self.native_home)
+        self.assertIn("LauncherViewport.toLogical", self.native_home)
+        self.assertIn("drawIntoCanvas", self.native_home)
+        self.assertIn("if (!paused)", self.native_home)
+        self.assertIn("LauncherHomeSession", self.native_home)
+        self.assertIn("ComposeView(this)", self.main)
+        self.assertIn("NativeLauncherHome(session = session, insets = homeInsets.value)", self.main)
+        # Migration WebView -> natif : import unique puis destruction de la WebView cachée.
+        self.assertIn("function collectState()", self.index)
+        self.assertIn("call('importState',collectState())", self.index)
+        self.assertIn("exportState:()=>collectState()", self.index)
+        self.assertIn("window.RL={", self.index)
+        self.assertIn("show:id=>", self.index)
+        self.assertIn("fit:()=>fit()", self.index)
+        self.assertIn("fun exportState(onState:", self.webview)
+        self.assertIn("decodeJsString", self.webview)
+        self.assertIn("fun showPage(page: String)", self.webview)
+        self.assertIn("override fun launcherImportState(state: String): Boolean", self.main)
+        self.assertIn("if (launcherStore.migratedFromWebView) return false", self.main)
+        self.assertIn("launcherStore.migratedFromWebView = true", self.main)
+        self.assertIn("destroyMigrationView()", self.main)
+        self.assertIn("applyMigrationValues(map)", self.main)
+        self.assertIn("picsJson", self.main)
+        self.assertIn("heroData", self.main)
+        self.assertIn("fxJson", self.main)
+        # Les pages restent accessibles en overlay WebView, la session native est mise en pause.
+        self.assertIn("openLauncherPage(page: String)", self.main)
+        self.assertIn("closeLauncherPage(sync: Boolean)", self.main)
+        self.assertIn("homeSession?.setPausedValue(true)", self.main)
+        self.assertIn("syncFromLauncherWebView(view)", self.main)
 
     def test_launcher_assets_add_no_images_or_music(self) -> None:
         forbidden = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".wav", ".mp3", ".ogg", ".m4a", ".flac"}

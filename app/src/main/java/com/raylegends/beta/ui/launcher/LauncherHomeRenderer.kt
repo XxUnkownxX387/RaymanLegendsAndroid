@@ -241,23 +241,37 @@ class LauncherHomeRenderer(private val fonts: LauncherFonts) {
 
     // ------------------------------------------------------------------ dessin
 
-    fun draw(canvas: Canvas, width: Float, height: Float, session: LauncherHomeSession) {
-        val k = min(width / LOGICAL_W, height / LOGICAL_H)
-        if (k <= 0f) return
-        val ox = (width - LOGICAL_W * k) / 2f
-        val oy = (height - LOGICAL_H * k) / 2f
-        canvas.save()
+    fun draw(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        insets: LauncherInsets,
+        session: LauncherHomeSession,
+    ) {
+        val cover = LauncherViewport.cover(width, height)
+        val fit = LauncherViewport.fit(width, height, insets)
+        if (cover.scale <= 0f || fit.scale <= 0f) return
         canvas.drawColor(BG)
-        canvas.translate(ox, oy)
-        canvas.scale(k, k)
-        canvas.clipRect(0f, 0f, LOGICAL_W, LOGICAL_H)
 
         val look = session.look
         val now = session.nowNs
         val anim = session.animationsEnabled
         val t = if (anim && !session.paused) session.elapsedMs(now) / 1000f else 0f
-        drawScene(canvas, session, look, now, t, anim)
-        drawFloatingButtons(canvas, session, look)
+
+        // Le fond remplit tout l'écran (y compris l'encoche et les bords), sans bandes noires.
+        canvas.save()
+        canvas.translate(cover.offsetX, cover.offsetY)
+        canvas.scale(cover.scale, cover.scale)
+        canvas.clipRect(0f, 0f, LOGICAL_W, LOGICAL_H)
+        drawBackdrop(canvas, session, look, t, anim)
+        canvas.restore()
+
+        // La scène et les commandes restent dans la zone sûre, hors encoche.
+        canvas.save()
+        canvas.translate(fit.offsetX, fit.offsetY)
+        canvas.scale(fit.scale, fit.scale)
+        canvas.clipRect(0f, 0f, LOGICAL_W, LOGICAL_H)
+        drawSceneForeground(canvas, session, look, now, t, anim)
         val cine = session.cine
         if (anim && cine != null) drawCine(canvas, session, cine, now)
         if (session.bootShowing(now)) drawBoot(canvas, session, look, now)
@@ -265,17 +279,32 @@ class LauncherHomeRenderer(private val fonts: LauncherFonts) {
         canvas.restore()
     }
 
-    private fun drawScene(canvas: Canvas, session: LauncherHomeSession, look: HomeLook, now: Long, t: Float, anim: Boolean) {
+    private fun drawBackdrop(
+        canvas: Canvas,
+        session: LauncherHomeSession,
+        look: HomeLook,
+        t: Float,
+        anim: Boolean,
+    ) {
         val media = session.media
-        val hasHero = media.hero != null
         if (media.backgrounds.isNotEmpty()) {
             drawCustomBackground(canvas, session, media, t, anim)
         } else {
             drawSky(canvas, look, t, anim)
         }
-        if (hasHero && media.backgrounds.isEmpty()) {
+        if (media.hero != null && media.backgrounds.isEmpty()) {
             rect(canvas, 0f, 0f, LOGICAL_W, LOGICAL_H, Color.argb(70, 0, 0, 0))
         }
+    }
+
+    private fun drawSceneForeground(
+        canvas: Canvas,
+        session: LauncherHomeSession,
+        look: HomeLook,
+        now: Long,
+        t: Float,
+        anim: Boolean,
+    ) {
         drawWorldDecor(canvas, look, t, anim)
         drawDots(canvas, look, t, anim)
         drawShade(canvas, look, t, anim)
@@ -1981,97 +2010,6 @@ class LauncherHomeRenderer(private val fonts: LauncherFonts) {
         stroke.color = accent
         canvas.drawRect(-22f, -22f, 22f, 22f, stroke)
         canvas.restore()
-    }
-
-    private fun drawFloatingButtons(canvas: Canvas, session: LauncherHomeSession, look: HomeLook) {
-        val geom = LauncherLayout.geometry(look.style, look.theme)
-        val accent = themeAccent(look)
-        val full = if (session.fullscreen) geom.fullOn else geom.fullOff
-        val gacha = look.style == LauncherStyle.GACHA
-        val b1 = look.style == LauncherStyle.BLEU && look.theme.id == "b1"
-        val bg = when {
-            b1 -> 0xF0FFFFFF.toInt()
-            look.style == LauncherStyle.BLEU -> 0xCC061636.toInt()
-            else -> 0xCC101116.toInt()
-        }
-        val radius = when {
-            gacha || look.style == LauncherStyle.VERT -> 0f
-            b1 -> 18f
-            else -> 20f
-        }
-        val border = if (b1) 0f else 1f
-        val borderColor = argb(.9f, accent)
-        val buttonText = if (session.fullscreen) "Quitter le plein écran" else "⛶ Plein écran"
-        val textColor = if (b1) 0xFF16325C.toInt() else PAPER
-        val fontSize = if (gacha) 11f else 14f
-        val height = full.height()
-
-        if (radius > 0f) {
-            roundRect(canvas, full.left, full.top, full.right, full.bottom, radius, bg)
-        } else {
-            rect(canvas, full.left, full.top, full.right, full.bottom, bg)
-        }
-        if (border > 0f) {
-            stroke.style = Paint.Style.STROKE
-            stroke.strokeWidth = border
-            stroke.pathEffect = null
-            stroke.shader = null
-            stroke.color = borderColor
-            if (radius > 0f) {
-                r.set(full.left + border / 2f, full.top + border / 2f, full.right - border / 2f, full.bottom - border / 2f)
-                canvas.drawRoundRect(r, radius, radius, stroke)
-            } else {
-                r.set(full.left + border / 2f, full.top + border / 2f, full.right - border / 2f, full.bottom - border / 2f)
-                canvas.drawRect(r, stroke)
-            }
-        }
-        text.typeface = fonts.semibold
-        text.textSize = fontSize
-        text.color = textColor
-        text.textAlign = Paint.Align.CENTER
-        text.shader = null
-        text.clearShadowLayer()
-        val fm = text.fontMetrics
-        val baseline = full.top + height / 2f - (fm.ascent + fm.descent) / 2f
-        if (!session.fullscreen) {
-            // Le glyphe ⛶ vient de la police système (comme le repli du navigateur).
-            val symbol = "⛶"
-            val symbolPaint = text
-            val textFace = fonts.semibold
-            symbolPaint.typeface = Typeface.DEFAULT
-            val sw = symbolPaint.measureText(symbol)
-            symbolPaint.typeface = textFace
-            val tw = symbolPaint.measureText(" Plein écran")
-            val total = sw + tw
-            val start = full.centerX() - total / 2f
-            symbolPaint.typeface = Typeface.DEFAULT
-            canvas.drawText(symbol, start, baseline, symbolPaint)
-            symbolPaint.typeface = textFace
-            canvas.drawText(" Plein écran", start + sw, baseline, symbolPaint)
-        } else {
-            canvas.drawText(buttonText, full.centerX(), baseline, text)
-        }
-
-        val legacy = geom.legacy
-        val gachaLegacy = gacha
-        roundRect(canvas, legacy.left, legacy.top, legacy.right, legacy.bottom, 16f, 0xB8101116.toInt())
-        stroke.style = Paint.Style.STROKE
-        stroke.strokeWidth = 1f
-        stroke.pathEffect = null
-        stroke.shader = null
-        stroke.color = 0x44FFFFFF
-        r.set(legacy.left + .5f, legacy.top + .5f, legacy.right - .5f, legacy.bottom - .5f)
-        canvas.drawRoundRect(r, 16f, 16f, stroke)
-        text.typeface = fonts.semibold
-        text.textSize = 12f
-        text.color = PAPER
-        text.textAlign = Paint.Align.CENTER
-        val lfm = text.fontMetrics
-        val lb = legacy.top + legacy.height() / 2f - (lfm.ascent + lfm.descent) / 2f
-        if (gachaLegacy) {
-            // même rendu, la position vient déjà de LauncherLayout
-        }
-        canvas.drawText("Ancien écran", legacy.centerX(), lb, text)
     }
 
     // ------------------------------------------------------------ menu accueil
