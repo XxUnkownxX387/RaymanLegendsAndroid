@@ -221,11 +221,29 @@ class HomeUiTests(unittest.TestCase):
 
     def test_no_androidx_or_new_dependency(self) -> None:
         gradle = read(GRADLE)
-        self.assertNotIn("androidx.", gradle)
-        self.assertNotIn("dependencies {", gradle)
-        self.assertNotIn("implementation(", gradle)
+        # Seul le Compose BOM et les bibliothèques Compose (ui, ui-graphics,
+        # foundation) ainsi que l'activity-compose sont autorisés.
+        for forbidden in (
+            "androidx.core",
+            "androidx.lifecycle",
+            "androidx.savedstate",
+            "androidx.viewmodel",
+            "coil",
+            "glide",
+            "picasso",
+            "fresco",
+        ):
+            self.assertNotIn(forbidden, gradle)
         for loader in ("coil", "glide", "picasso", "fresco"):
             self.assertNotIn(loader, read(ARTWORK).lower())
+        for allowed in (
+            "implementation(platform(libs.androidx.compose.bom))",
+            "implementation(libs.androidx.activity.compose)",
+            "implementation(libs.androidx.compose.ui)",
+            "implementation(libs.androidx.compose.ui.graphics)",
+            "implementation(libs.androidx.compose.foundation)",
+        ):
+            self.assertIn(allowed, gradle)
 
     # --- Mission K : les trois assets fournis ---------------------------------
 

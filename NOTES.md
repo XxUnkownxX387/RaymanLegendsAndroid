@@ -605,3 +605,21 @@ Validation locale : `python3 -m unittest discover -s tests` (180 tests OK, 1 ski
 `python3 scripts/rlcheck.py` OK, `./gradlew :app:compileDebugKotlin` OK. Validation matérielle
 restante (pas d'ADB ici) : parcours tactile réel, sélecteur de fichiers, manettes, plein écran,
 construction puis lancement du jeu.
+
+## Lanceur natif en cours (portage Canvas -> Compose)
+
+Étape 1 du portage du lanceur sur Android natif (Jetpack Compose) :
+
+- Configuration Compose ajoutée (`app/build.gradle.kts`, `build.gradle.kts`,
+  `gradle/libs.versions.toml`, `gradle.properties`) : BOM `2025.10.01`,
+  `activity-compose 1.11.0`, plugin `org.jetbrains.kotlin.plugin.compose`,
+  `android.useAndroidX=true`, `compose = true`.
+- Nouveau paquet `ui/launcher/` (`LauncherTheme`, `LauncherMedia`, `LauncherLayout`,
+  `LauncherHomeSession`, `LauncherHomeRenderer`) : rendu Canvas en coordonnées logiques
+  915×412, machine à gestes, cinématiques GACHA / THEMED_G (trou, abysse, lune, grille,
+  orage) / BASED / WORLD (v1..v3, b1..b3) / MORPH, polices Saira embarquées
+  (`app/src/main/res/font/`).
+- Garde-fou `tests/test_home_ui.py` adapté : seuls le BOM Compose, `activity-compose`
+  et les bibliothèques Compose (ui, ui-graphics, foundation) sont autorisés.
+- Validation locale : `python3 -m unittest discover -s tests` (OK), `python3 scripts/rlcheck.py`
+  OK, `./gradlew :app:compileDebugKotlin` OK. Validation matérielle (ADB) restante.

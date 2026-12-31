@@ -4,6 +4,7 @@ import java.security.MessageDigest
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
 }
 
 // Signature release permanente, alimentée par des variables d'environnement.
@@ -220,6 +221,7 @@ android {
 
     buildFeatures {
         buildConfig = false
+        compose = true
     }
 
     packaging {
@@ -239,4 +241,12 @@ kotlin {
 
 tasks.named("preBuild") {
     dependsOn(prepareGen)
+}
+
+dependencies {
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.ui.graphics)
+    implementation(libs.androidx.compose.foundation)
 }
