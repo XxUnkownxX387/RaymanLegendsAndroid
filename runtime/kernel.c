@@ -1628,6 +1628,7 @@ typedef struct {
     uint64_t tid;  // KThread.id
     uint64_t frame;
     uint32_t game;  // 1 when the main (game) thread
+    uint32_t game_queue_empty;  // for game=1: whether the game thread's work queue (x19+504) was empty at sleep start
 } WaitDiagSleepEvent;
 
 typedef struct {
@@ -1670,7 +1671,7 @@ static WaitDiagContext wait_diag_context(void) {
 }
 
 static void wait_diag_record_sleep(uint64_t req_ns, uint64_t actual_ns, uint64_t lr, uint64_t lr2,
-                                   const WaitDiagContext *ctx) {
+                                   const WaitDiagContext *ctx, uint32_t game_queue_empty) {
     if (!settings_wait_diag || !settings_wait_diag()) return;
     pthread_mutex_lock(&wait_diag_lock);
     if (wait_diag_sleep_count < WAIT_DIAG_MAX_EVENTS) {
@@ -1682,6 +1683,7 @@ static void wait_diag_record_sleep(uint64_t req_ns, uint64_t actual_ns, uint64_t
         e->tid = ctx->tid;
         e->frame = ctx->frame;
         e->game = ctx->game;
+        e->game_queue_empty = game_queue_empty;
     }
     pthread_mutex_unlock(&wait_diag_lock);
 }
@@ -1750,8 +1752,8 @@ void kernel_wait_diag_dump(uint64_t frame, uint64_t period_ns) {
     // Dump sleep events
     for (uint32_t i = 0; i < sleep_n; i++) {
         WaitDiagSleepEvent *e = &wait_diag_sleep_snap[i];
-        LOG("[waitdiag]   sleep[%u] f=%llu t=%llu game=%u req=%.2fms actual=%.2fms lr=%llx lr2=%llx\n",
-            i, (unsigned long long)e->frame, (unsigned long long)e->tid, e->game,
+        LOG("[waitdiag]   sleep[%u] f=%llu t=%llu game=%u qempty=%u req=%.2fms actual=%.2fms lr=%llx lr2=%llx\n",
+            i, (unsigned long long)e->frame, (unsigned long long)e->tid, e->game, e->game_queue_empty,
             (double)e->req_ns / 1e6, (double)e->actual_ns / 1e6,
             (unsigned long long)e->lr, (unsigned long long)e->lr2);
     }
@@ -2110,7 +2112,22 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         if (t_cur) t_cur->wait_since = plat_now_ns();  // the thread is sleeping
         bool wait_diag_on = settings_wait_diag && settings_wait_diag();
         WaitDiagContext wait_diag_ctx = {0, 0, 0};
-        if (wait_diag_on) wait_diag_ctx = wait_diag_context();  // frame of the sleep start
+        uint32_t game_queue_empty = 0;
+        if (wait_diag_on) {
+            wait_diag_ctx = wait_diag_context();  // frame of the sleep start
+            // For game thread: check if its work queue (at x19+504) is empty
+            if (wait_diag_ctx.game && t_cur) {
+                uint64_t game_ctx = t_cur->cpu.x[19];
+                if (game_ctx) {
+                    uint64_t queue_ptr = *(uint64_t *)(uintptr_t)(game_ctx + 504);
+                    if (queue_ptr == 0 || *(uint64_t *)(uintptr_t)queue_ptr == 0) {
+                        game_queue_empty = 1;
+                    }
+                } else {
+                    game_queue_empty = 1;
+                }
+            }
+        }
         uint64_t start = plat_now_ns();
         uint64_t slept = 0;
         for (uint64_t end = start + (uint64_t)ns, now; !g_rt_unwind && (now = plat_now_ns()) < end;) {
@@ -2123,7 +2140,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             slept += dt;
         }
         uint64_t actual = plat_now_ns() - start;
-        if (wait_diag_on) wait_diag_record_sleep(ns, actual, lr, lr2, &wait_diag_ctx);
+        if (wait_diag_on) wait_diag_record_sleep(ns, actual, lr, lr2, &wait_diag_ctx, game_queue_empty);
         if (slept) game_block_note(FRAME_DIAG_BLOCK_SLEEP, slept);
         if (t_cur) t_cur->wait_since = 0;
         break;

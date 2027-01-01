@@ -880,3 +880,16 @@ additionner `actual` des sleeps et `waited` des syncs, comparer à `[hitch]` `fr
 `blk[sleep=…]` et `last block`. Si le thread jeu passe l'essentiel de son blocage dans une boucle
 `SleepThread` identifiée (`lr/lr2` mesurés sur plusieurs hitches), corriger cette boucle dans un
 commit séparé ; sinon corriger la source dominante démontrée par `blk[...]`/`last block`.
+
+### Mesure ajoutée : état de la file de travail du thread jeu à chaque sleep (da4851b → this commit)
+
+Nouveau champ `qempty` dans les événements `[waitdiag] sleep[...]` : pour `game=1` (thread jeu),
+indique si la file de travail du thread jeu (pointeur à `x19+504`, file `nn::os::MessageQueue`)
+était vide au début du `SleepThread(1 ms)`.
+
+- Capturé dans `kernel.c` `case 0x0B` (SleepThread) via `t_cur->cpu.x[19]` (contexte jeu `x19`).
+- Lecture : `queue_ptr = *(uint64_t*)(game_ctx + 504)` ; `qempty=1` si `queue_ptr==0` ou `*queue_ptr==0` (tête de file nulle).
+- Journalisé : `qempty=%u` sur chaque ligne `sleep[...]`.
+- But : distinguer les sleeps où le thread jeu n'avait **vraiment rien à faire** (`qempty=1`) de ceux où du travail était en file mais non traité (`qempty=0` — indiquerait un bug de réveil ou de priorité).
+
+Cette mesure permettra, au prochain export avec « Diagnostic d'attente » activé, de confirmer ou d'infirmer que les 309 sleeps `lr=1008581f8` `lr2=100855e70` (342 ms sur 523 ms bloqués) correspondent à une file vide (cause : producteur lent) ou non vide (cause : réveil manqué).

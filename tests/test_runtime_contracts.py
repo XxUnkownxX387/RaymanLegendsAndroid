@@ -799,7 +799,7 @@ class WaitDiagInstrumentationTests(unittest.TestCase):
             "e->frame = ctx->frame;",
             "e->game = ctx->game;",
             '"[waitdiag] frame=%llu period=%.1fms: buffered sleep=%u sync=%u game_tid=%llu\\n"',
-            '"[waitdiag]   sleep[%u] f=%llu t=%llu game=%u req=%.2fms actual=%.2fms lr=%llx lr2=%llx\\n"',
+            '"[waitdiag]   sleep[%u] f=%llu t=%llu game=%u qempty=%u req=%.2fms actual=%.2fms lr=%llx lr2=%llx\\n"',
             '"[waitdiag]   sync[%u] f=%llu t=%llu game=%u handles=[%s] timeout=%.2fms '
             'lr=%llx lr2=%llx waited=%.2fms signaled_by=%x\\n"',
         ):
@@ -807,9 +807,12 @@ class WaitDiagInstrumentationTests(unittest.TestCase):
         # The sleep start frame is captured before nanosleep (a sleep spanning a frame boundary stays attributed).
         sleep_case = kc[kc.index("case 0x0B: {  // SleepThread"):kc.index("case 0x0C: {  // GetThreadPriority")]
         self.assertIn("bool wait_diag_on = settings_wait_diag && settings_wait_diag();", sleep_case)
-        self.assertIn("if (wait_diag_on) wait_diag_ctx = wait_diag_context();", sleep_case)
+        self.assertIn("wait_diag_ctx = wait_diag_context();", sleep_case)
         self.assertLess(sleep_case.index("wait_diag_ctx = wait_diag_context();"), sleep_case.index("nanosleep(&ts, NULL);"))
-        self.assertIn("if (wait_diag_on) wait_diag_record_sleep(ns, actual, lr, lr2, &wait_diag_ctx);", sleep_case)
+        self.assertIn("wait_diag_record_sleep(ns, actual, lr, lr2, &wait_diag_ctx, game_queue_empty);", sleep_case)
+        # game_queue_empty is set for game=1 before the sleep loop
+        self.assertIn("game_queue_empty = 0;", sleep_case)
+        self.assertIn("if (wait_diag_ctx.game && t_cur) {", sleep_case)
         # No log line per SleepThread call.
         self.assertNotIn("LOG(\"[sleep]", sleep_case)
         self.assertNotIn("LOG(\"[waitdiag]", sleep_case)
