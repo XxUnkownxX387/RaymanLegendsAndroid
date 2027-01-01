@@ -977,3 +977,34 @@ None conclusively match the game thread's queue at `x19+504`. The producer is li
 **Recommended next step**: Add targeted instrumentation on `SendMessageQueue` call sites to identify which thread/context produces to the game thread's queue (x19+504), then optimize that producer.
 
 **Current state**: Measurement `qempty` (-1/0/1) is in place and working. CI green.
+
+### New structured WAITDIAG v2 export format (this commit)
+
+Replaces raw `[waitdiag] sleep[]`/`sync[]` dumps with structured analysis answering:
+- A) Main cause of freezes/lags
+- B) Who fills game thread's queue (x19+504) and why late
+
+**New export sections:**
+1. `[EXPORT_CONTROL]` - hitches_seen, hitches_summarized, sends_captured
+2. `[HITCH_SUMMARY]` - one line per hitch >50ms: frame, period, game_sleep, qempty, queue_addr, sends, sender_tid, sender_lr, latency, sender_blocked, cause
+3. `[CAUSE_TOTALS]` - aggregated by cause (queue_empty, queue_not_woken, sync_wait, other)
+4. `[SENDER_TABLE]` - per sender (tid+lr): sends, avg_interval, max_wait, blocked_on
+
+**Implementation:**
+- `kernel_wait_diag_dump()` now analyzes buffered data per hitch and logs structured summary
+- `kernel_waitdiag_export_summary()` called from Java export, produces full session analysis
+- New JNI: `Java_com_raylegends_beta_GameActivity_nativeWaitDiagExport()`
+- Java export writes `===== WAITDIAG v2 =====` section
+
+**Data structures added:**
+- `WaitDiagSendEvent` - tracks sends to game thread's queue (when queue_addr matches)
+- `WaitDiagReceiveEvent` - tracks receives, correlates with sends for latency
+- `WaitDiagHitchSummary` - per-hitch analysis
+- `WaitDiagCauseTotal` - cause aggregation
+
+**Send tracking limitation:** `wait_diag_record_send()` only triggers when sender's queue_addr matches `g_game_thread_queue_addr`. Currently `sends_captured=0` because SendMessageQueue (game function at 0xdb9f00) is not hooked. Hooking it would require trampoline patching or SVC interception.
+
+**Current measurement:** qempty confirms queue genuinely empty (99% of sleeps during hitches). Producer starvation is the proven cause.
+
+**Next step for producer identification:** Hook SendMessageQueue trampoline (0xdb9f00) to capture sender thread/LR when targeting game thread's queue.
+

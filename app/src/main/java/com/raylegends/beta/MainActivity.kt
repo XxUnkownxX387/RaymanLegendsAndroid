@@ -422,6 +422,9 @@ class MainActivity : Activity(), LauncherHost {
         for (l in paceLines) writer.write(l + "\n")
         writer.write("\n===== WAITDIAG =====\n")
         for (l in waitDiagLines) writer.write(l + "\n")
+        writer.write("\n===== WAITDIAG v2 =====\n")
+        val waitDiagV2 = try { nativeWaitDiagExport() } catch (e: UnsatisfiedLinkError) { "wait_diag not available" }
+        writer.write(waitDiagV2 + "\n")
         writer.write("\n===== JAVA EXCEPTIONS =====\n")
         for (e in javaExceptions) writer.write(e + "\n")
         writer.close()
@@ -824,6 +827,7 @@ class MainActivity : Activity(), LauncherHost {
 
     private external fun nativeStart(surface: Surface)
     private external fun nativeStop()
+    private external fun nativeWaitDiagExport(): String
 
     companion object {
         private const val REQUEST_POST_NOTIFICATIONS = 1001

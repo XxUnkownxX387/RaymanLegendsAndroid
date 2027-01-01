@@ -373,6 +373,14 @@ JNIEXPORT void JNICALL Java_com_raylegends_beta_GameActivity_nativeLogSync(JNIEn
     pthread_mutex_unlock(&g_sync_m);
 }
 
+// Export structured waitdiag summary for the full session
+JNIEXPORT jstring JNICALL Java_com_raylegends_beta_GameActivity_nativeWaitDiagExport(JNIEnv *env, jclass c) {
+    (void)env, (void)c;
+    char buf[32768];
+    kernel_waitdiag_export_summary(buf, sizeof buf);
+    return (*env)->NewStringUTF(env, buf);
+}
+
 // Before a crash's message box and a quit: what was logged reaches the picked folder (the logcat thread gets a moment
 // to pass on the last lines first)
 static void log_file_final(bool crash) {

@@ -788,9 +788,9 @@ class WaitDiagInstrumentationTests(unittest.TestCase):
     def test_wait_events_carry_thread_game_flag_and_frame(self) -> None:
         kc = read(REPO_ROOT / "runtime" / "kernel.c")
         for token in (
-            "uint64_t tid;  // KThread.id",
+            "uint64_t tid;",
             "uint64_t frame;",
-            "uint32_t game;  // 1 when the main (game) thread",
+            "uint32_t game;",
             "static WaitDiagContext wait_diag_context(void) {",
             "c.tid = t_cur->id;",
             "c.game = t_cur == g_game_thread;",
@@ -798,10 +798,8 @@ class WaitDiagInstrumentationTests(unittest.TestCase):
             "e->tid = ctx->tid;",
             "e->frame = ctx->frame;",
             "e->game = ctx->game;",
-            '"[waitdiag] frame=%llu period=%.1fms: buffered sleep=%u sync=%u game_tid=%llu\\n"',
-            '"[waitdiag]   sleep[%u] f=%llu t=%llu game=%u qempty=%d req=%.2fms actual=%.2fms lr=%llx lr2=%llx\\n"',
-            '"[waitdiag]   sync[%u] f=%llu t=%llu game=%u handles=[%s] timeout=%.2fms '
-            'lr=%llx lr2=%llx waited=%.2fms signaled_by=%x\\n"',
+            # New structured log format for hitch summary (substring of the LOG call)
+            'game_sleep=%.1fms qempty=%d queue=%llx sends=%u sender_tid=%llu sender_lr=%llx latency=%.1fms sender_blocked=%s cause=%s',
         ):
             self.assertIn(token, kc)
         # The sleep start frame is captured before nanosleep (a sleep spanning a frame boundary stays attributed).
@@ -809,9 +807,11 @@ class WaitDiagInstrumentationTests(unittest.TestCase):
         self.assertIn("bool wait_diag_on = settings_wait_diag && settings_wait_diag();", sleep_case)
         self.assertIn("wait_diag_ctx = wait_diag_context();", sleep_case)
         self.assertLess(sleep_case.index("wait_diag_ctx = wait_diag_context();"), sleep_case.index("nanosleep(&ts, NULL);"))
-        self.assertIn("wait_diag_record_sleep(ns, actual, lr, lr2, &wait_diag_ctx, game_queue_empty);", sleep_case)
+        # Updated signature includes game_queue_addr
+        self.assertIn("wait_diag_record_sleep(ns, actual, lr, lr2, &wait_diag_ctx, game_queue_empty, game_queue_addr);", sleep_case)
         # game_queue_empty: -1=unknown (init), 0=non-empty, 1=empty. Set only for target site with valid pointers.
         self.assertIn("int32_t game_queue_empty = -1;", sleep_case)
+        self.assertIn("uint64_t game_queue_addr = 0;", sleep_case)
         self.assertIn("if (wait_diag_ctx.game && t_cur && lr == 0x1008581f8) {", sleep_case)
         # Guest pointer validation before dereferencing x19
         self.assertIn("game_ctx >= GUEST_LO && game_ctx < GUEST_HI", sleep_case)
@@ -819,7 +819,11 @@ class WaitDiagInstrumentationTests(unittest.TestCase):
         self.assertIn("queue_ptr >= GUEST_LO && queue_ptr < GUEST_HI", sleep_case)
         # Sets 1 (empty), 0 (non-empty), or -1 (unknown/invalid ptr)
         self.assertIn("game_queue_empty = 1;", sleep_case)
+        # 0 is set via ternary: game_queue_empty = (queue_head == 0) ? 1 : 0;
+        self.assertIn("game_queue_empty = (queue_head == 0) ? 1 : 0;", sleep_case)
         self.assertIn("game_queue_empty = -1;", sleep_case)
+        # Updates global queue address for send tracking
+        self.assertIn("g_game_thread_queue_addr = game_queue_addr;", sleep_case)
         # No log line per SleepThread call.
         self.assertNotIn("LOG(\"[sleep]", sleep_case)
         self.assertNotIn("LOG(\"[waitdiag]", sleep_case)

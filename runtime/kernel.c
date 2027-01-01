@@ -1616,21 +1616,30 @@ static uint32_t svc_signal_to_address(uint64_t addr, uint32_t type, int32_t valu
 }
 
 // ------------------------------------------------------------------ wait diag buffering (for hitches > 50 ms)
+// New structured export format to answer:
+// A) Main cause of freezes/lags
+// B) Who fills game thread's queue (x19+504) and why late
 
 #define WAIT_DIAG_MAX_EVENTS 256
 #define WAIT_DIAG_MAX_HANDLES 8
+#define WAIT_DIAG_MAX_SENDS 128
+#define WAIT_DIAG_MAX_RECEIVES 128
+#define WAIT_DIAG_MAX_HITCHES 32
 
+// Sleep event (existing, enhanced with queue address)
 typedef struct {
     uint64_t req_ns;
     uint64_t actual_ns;
     uint64_t lr;
-    uint64_t lr2;  // caller's caller
-    uint64_t tid;  // KThread.id
+    uint64_t lr2;
+    uint64_t tid;
     uint64_t frame;
-    uint32_t game;  // 1 when the main (game) thread
-    int32_t game_queue_empty;  // -1=unknown (not measured/invalid ptr), 0=queue non-empty, 1=queue read empty at x19+504
+    uint32_t game;
+    int32_t game_queue_empty;  // -1=unknown, 0=non-empty, 1=empty
+    uint64_t game_queue_addr;  // x19+504 value (0 if invalid)
 } WaitDiagSleepEvent;
 
+// Sync event (existing)
 typedef struct {
     uint32_t handles[WAIT_DIAG_MAX_HANDLES];
     int count;
@@ -1638,27 +1647,79 @@ typedef struct {
     uint64_t lr;
     uint64_t lr2;
     uint64_t wait_ns;
-    uint64_t tid;  // KThread.id
+    uint64_t tid;
     uint64_t frame;
-    uint32_t signaled_by;  // handle that signaled
-    uint32_t game;         // 1 when the main (game) thread
+    uint32_t signaled_by;
+    uint32_t game;
 } WaitDiagSyncEvent;
+
+// Send event: when a message is sent TO the game thread's queue
+typedef struct {
+    uint64_t timestamp_ns;
+    uint64_t frame;
+    uint64_t queue_addr;
+    uint64_t sender_tid;
+    uint64_t sender_lr;
+    uint64_t sender_lr2;
+    uint64_t sender_blocked_ns;
+    uint32_t sender_blocked_kind;  // 0=unknown, 1=sleep, 2=sync, 3=mutex, 4=cpu
+} WaitDiagSendEvent;
+
+// Receive event: when game thread successfully receives from its queue
+typedef struct {
+    uint64_t timestamp_ns;
+    uint64_t frame;
+    uint64_t queue_addr;
+    uint64_t latency_from_send_ns;  // 0 if no send to correlate
+} WaitDiagReceiveEvent;
+
+// Hitch summary: one per hitch > 50ms
+typedef struct {
+    uint64_t frame;
+    uint64_t period_ns;
+    uint64_t game_sleep_ns;
+    int32_t qempty_dominant;  // -1=unknown, 0=had work, 1=empty
+    uint64_t game_queue_addr;
+    uint32_t sends_during_hitch;
+    uint64_t sender_tid;
+    uint64_t sender_lr;
+    uint64_t send_receive_latency_ns;
+    char sender_blocked_on[32];
+} WaitDiagHitchSummary;
+
+// Cause totals
+typedef struct {
+    int hitch_count;
+    uint64_t total_ns;
+} WaitDiagCauseTotal;
 
 static pthread_mutex_t wait_diag_lock = PTHREAD_MUTEX_INITIALIZER;
 static WaitDiagSleepEvent wait_diag_sleep[WAIT_DIAG_MAX_EVENTS];
 static uint32_t wait_diag_sleep_count = 0;
 static WaitDiagSyncEvent wait_diag_sync[WAIT_DIAG_MAX_EVENTS];
 static uint32_t wait_diag_sync_count = 0;
-static uint32_t wait_diag_gen = 1;  // bumped on each dump; invalidates in-flight sync tokens
-// Snapshot copied under wait_diag_lock so the dump logs without holding it.
+static WaitDiagSendEvent wait_diag_sends[WAIT_DIAG_MAX_SENDS];
+static uint32_t wait_diag_send_count = 0;
+static WaitDiagReceiveEvent wait_diag_receives[WAIT_DIAG_MAX_RECEIVES];
+static uint32_t wait_diag_receive_count = 0;
+static WaitDiagHitchSummary wait_diag_hitches[WAIT_DIAG_MAX_HITCHES];
+static uint32_t wait_diag_hitch_count = 0;
+static uint32_t wait_diag_gen = 1;
+// Snapshots for dump
 static WaitDiagSleepEvent wait_diag_sleep_snap[WAIT_DIAG_MAX_EVENTS];
 static WaitDiagSyncEvent wait_diag_sync_snap[WAIT_DIAG_MAX_EVENTS];
+static WaitDiagSendEvent wait_diag_sends_snap[WAIT_DIAG_MAX_SENDS];
+static WaitDiagReceiveEvent wait_diag_receives_snap[WAIT_DIAG_MAX_RECEIVES];
+static WaitDiagHitchSummary wait_diag_hitches_snap[WAIT_DIAG_MAX_HITCHES];
 
 typedef struct {
     uint64_t tid;
     uint64_t frame;
     uint32_t game;
 } WaitDiagContext;
+
+// Game thread's queue address (x19+504), captured when game thread sleeps at target LR
+static uint64_t g_game_thread_queue_addr = 0;
 
 static WaitDiagContext wait_diag_context(void) {
     WaitDiagContext c = {0, 0, 0};
@@ -1671,7 +1732,7 @@ static WaitDiagContext wait_diag_context(void) {
 }
 
 static void wait_diag_record_sleep(uint64_t req_ns, uint64_t actual_ns, uint64_t lr, uint64_t lr2,
-                                   const WaitDiagContext *ctx, uint32_t game_queue_empty) {
+                                   const WaitDiagContext *ctx, int32_t game_queue_empty, uint64_t game_queue_addr) {
     if (!settings_wait_diag || !settings_wait_diag()) return;
     pthread_mutex_lock(&wait_diag_lock);
     if (wait_diag_sleep_count < WAIT_DIAG_MAX_EVENTS) {
@@ -1684,6 +1745,59 @@ static void wait_diag_record_sleep(uint64_t req_ns, uint64_t actual_ns, uint64_t
         e->frame = ctx->frame;
         e->game = ctx->game;
         e->game_queue_empty = game_queue_empty;
+        e->game_queue_addr = game_queue_addr;
+    }
+    pthread_mutex_unlock(&wait_diag_lock);
+}
+
+// Record a send to the game thread's queue
+static void wait_diag_record_send(uint64_t queue_addr, uint64_t sender_lr, uint64_t sender_lr2) {
+    if (!settings_wait_diag || !settings_wait_diag()) return;
+    if (queue_addr == 0 || queue_addr != g_game_thread_queue_addr) return;  // only track sends to game thread's queue
+    pthread_mutex_lock(&wait_diag_lock);
+    if (wait_diag_send_count < WAIT_DIAG_MAX_SENDS) {
+        WaitDiagSendEvent *e = &wait_diag_sends[wait_diag_send_count++];
+        e->timestamp_ns = plat_now_ns();
+        e->frame = frame_diag_current_frame();
+        e->queue_addr = queue_addr;
+        e->sender_tid = t_cur ? t_cur->id : 0;
+        e->sender_lr = sender_lr;
+        e->sender_lr2 = sender_lr2;
+        // Capture what sender was blocked on
+        e->sender_blocked_ns = 0;
+        e->sender_blocked_kind = 0;
+        if (t_cur) {
+            if (t_cur->wait_since) {
+                e->sender_blocked_ns = plat_now_ns() - t_cur->wait_since;
+                e->sender_blocked_kind = 1;  // sleep
+            } else if (t_cur->in_sync_wait) {
+                e->sender_blocked_kind = 2;  // sync
+            } else {
+                e->sender_blocked_kind = 4;  // cpu (running)
+            }
+        }
+    }
+    pthread_mutex_unlock(&wait_diag_lock);
+}
+
+// Record a receive from the game thread's queue
+static void wait_diag_record_receive(uint64_t queue_addr) {
+    if (!settings_wait_diag || !settings_wait_diag()) return;
+    if (queue_addr == 0 || queue_addr != g_game_thread_queue_addr) return;
+    pthread_mutex_lock(&wait_diag_lock);
+    if (wait_diag_receive_count < WAIT_DIAG_MAX_RECEIVES) {
+        WaitDiagReceiveEvent *e = &wait_diag_receives[wait_diag_receive_count++];
+        e->timestamp_ns = plat_now_ns();
+        e->frame = frame_diag_current_frame();
+        e->queue_addr = queue_addr;
+        e->latency_from_send_ns = 0;
+        // Correlate with latest send to this queue
+        for (int i = (int)wait_diag_send_count - 1; i >= 0; i--) {
+            if (wait_diag_sends[i].queue_addr == queue_addr) {
+                e->latency_from_send_ns = e->timestamp_ns - wait_diag_sends[i].timestamp_ns;
+                break;
+            }
+        }
     }
     pthread_mutex_unlock(&wait_diag_lock);
 }
@@ -1726,53 +1840,229 @@ static void wait_diag_note_sync_result(uint64_t token, uint32_t signaled_handle,
     pthread_mutex_unlock(&wait_diag_lock);
 }
 
-// Called by frame_diag_hitch when period > 50 ms: dumps buffered wait diag data to the log.
+// Called by frame_diag_hitch when period > 50 ms: analyzes buffered wait diag data and produces structured summary.
 void kernel_wait_diag_dump(uint64_t frame, uint64_t period_ns) {
     if (!settings_wait_diag || !settings_wait_diag()) return;
     if (period_ns <= 50000000ull) return;  // only for hitches > 50 ms
-    uint32_t sleep_n, sync_n;
+
+    uint32_t sleep_n, sync_n, send_n, recv_n;
     pthread_mutex_lock(&wait_diag_lock);
     sleep_n = wait_diag_sleep_count;
     sync_n = wait_diag_sync_count;
-    if (sleep_n == 0 && sync_n == 0) {
+    send_n = wait_diag_send_count;
+    recv_n = wait_diag_receive_count;
+    if (sleep_n == 0 && sync_n == 0 && send_n == 0 && recv_n == 0) {
         pthread_mutex_unlock(&wait_diag_lock);
         return;
     }
+    // Snapshot all buffers
     memcpy(wait_diag_sleep_snap, wait_diag_sleep, sleep_n * sizeof wait_diag_sleep[0]);
     memcpy(wait_diag_sync_snap, wait_diag_sync, sync_n * sizeof wait_diag_sync[0]);
+    memcpy(wait_diag_sends_snap, wait_diag_sends, send_n * sizeof wait_diag_sends[0]);
+    memcpy(wait_diag_receives_snap, wait_diag_receives, recv_n * sizeof wait_diag_receives[0]);
     wait_diag_sleep_count = 0;
     wait_diag_sync_count = 0;
+    wait_diag_send_count = 0;
+    wait_diag_receive_count = 0;
     if (++wait_diag_gen == 0) wait_diag_gen = 1;
     pthread_mutex_unlock(&wait_diag_lock);
 
-    LOG("[waitdiag] frame=%llu period=%.1fms: buffered sleep=%u sync=%u game_tid=%llu\n",
-        (unsigned long long)frame, (double)period_ns / 1e6, sleep_n, sync_n,
-        (unsigned long long)(g_game_thread ? g_game_thread->id : 0));
-
-    // Dump sleep events
+    // Analyze game thread sleeps for this hitch frame
+    uint64_t game_sleep_ns = 0;
+    int32_t qempty_dominant = -1;
+    uint64_t game_queue_addr = 0;
+    uint32_t qempty_count[3] = {0, 0, 0};  // -1, 0, 1 -> indices 0, 1, 2
     for (uint32_t i = 0; i < sleep_n; i++) {
         WaitDiagSleepEvent *e = &wait_diag_sleep_snap[i];
-        LOG("[waitdiag]   sleep[%u] f=%llu t=%llu game=%u qempty=%d req=%.2fms actual=%.2fms lr=%llx lr2=%llx\n",
-            i, (unsigned long long)e->frame, (unsigned long long)e->tid, e->game, e->game_queue_empty,
-            (double)e->req_ns / 1e6, (double)e->actual_ns / 1e6,
-            (unsigned long long)e->lr, (unsigned long long)e->lr2);
+        if (e->game && e->frame == frame && e->lr == 0x1008581f8) {
+            game_sleep_ns += e->actual_ns;
+            if (e->game_queue_empty == -1) qempty_count[0]++;
+            else if (e->game_queue_empty == 0) qempty_count[1]++;
+            else if (e->game_queue_empty == 1) qempty_count[2]++;
+            if (e->game_queue_addr != 0) game_queue_addr = e->game_queue_addr;
+        }
+    }
+    // Determine dominant qempty state
+    if (qempty_count[2] > qempty_count[1] && qempty_count[2] > qempty_count[0]) qempty_dominant = 1;
+    else if (qempty_count[1] > qempty_count[2] && qempty_count[1] > qempty_count[0]) qempty_dominant = 0;
+    else qempty_dominant = -1;
+
+    // Count sends during this hitch frame
+    uint32_t sends_during_hitch = 0;
+    uint64_t sender_tid = 0;
+    uint64_t sender_lr = 0;
+    uint64_t send_receive_latency_ns = 0;
+    char sender_blocked_on[32] = "unknown";
+    for (uint32_t i = 0; i < send_n; i++) {
+        WaitDiagSendEvent *e = &wait_diag_sends_snap[i];
+        if (e->frame == frame) {
+            sends_during_hitch++;
+            sender_tid = e->sender_tid;
+            sender_lr = e->sender_lr;
+            if (e->sender_blocked_kind == 1) snprintf(sender_blocked_on, sizeof sender_blocked_on, "sleep(%.1fms)", (double)e->sender_blocked_ns / 1e6);
+            else if (e->sender_blocked_kind == 2) snprintf(sender_blocked_on, sizeof sender_blocked_on, "sync");
+            else if (e->sender_blocked_kind == 3) snprintf(sender_blocked_on, sizeof sender_blocked_on, "mutex");
+            else if (e->sender_blocked_kind == 4) snprintf(sender_blocked_on, sizeof sender_blocked_on, "cpu");
+        }
     }
 
-    // Dump sync events
-    for (uint32_t i = 0; i < sync_n; i++) {
-        WaitDiagSyncEvent *e = &wait_diag_sync_snap[i];
-        char handles_str[128] = "";
-        for (int j = 0; j < e->count; j++) {
-            char buf[16];
-            snprintf(buf, sizeof buf, "%s%x", j ? "," : "", e->handles[j]);
-            strncat(handles_str, buf, sizeof handles_str - strlen(handles_str) - 1);
+    // Correlate receives with sends for latency
+    for (uint32_t i = 0; i < recv_n; i++) {
+        WaitDiagReceiveEvent *e = &wait_diag_receives_snap[i];
+        if (e->frame == frame && e->latency_from_send_ns > 0) {
+            send_receive_latency_ns = e->latency_from_send_ns;
+            break;
         }
-        LOG("[waitdiag]   sync[%u] f=%llu t=%llu game=%u handles=[%s] timeout=%.2fms lr=%llx lr2=%llx waited=%.2fms signaled_by=%x\n",
-            i, (unsigned long long)e->frame, (unsigned long long)e->tid, e->game,
-            handles_str, (double)e->timeout_ns / 1e6,
-            (unsigned long long)e->lr, (unsigned long long)e->lr2,
-            (double)e->wait_ns / 1e6, e->signaled_by);
     }
+
+    // Determine dominant cause
+    const char *dominant_cause = "unknown";
+    if (game_sleep_ns > period_ns * 0.5) {
+        if (qempty_dominant == 1) dominant_cause = "queue_empty";
+        else if (qempty_dominant == 0) dominant_cause = "queue_not_woken";
+        else dominant_cause = "game_sleep";
+    } else if (sync_n > 0) {
+        dominant_cause = "sync_wait";
+    }
+
+    // Store hitch summary
+    pthread_mutex_lock(&wait_diag_lock);
+    if (wait_diag_hitch_count < WAIT_DIAG_MAX_HITCHES) {
+        WaitDiagHitchSummary *h = &wait_diag_hitches[wait_diag_hitch_count++];
+        h->frame = frame;
+        h->period_ns = period_ns;
+        h->game_sleep_ns = game_sleep_ns;
+        h->qempty_dominant = qempty_dominant;
+        h->game_queue_addr = game_queue_addr;
+        h->sends_during_hitch = sends_during_hitch;
+        h->sender_tid = sender_tid;
+        h->sender_lr = sender_lr;
+        h->send_receive_latency_ns = send_receive_latency_ns;
+        strncpy(h->sender_blocked_on, sender_blocked_on, sizeof h->sender_blocked_on - 1);
+        h->sender_blocked_on[sizeof h->sender_blocked_on - 1] = '\0';
+    }
+    pthread_mutex_unlock(&wait_diag_lock);
+
+    // Log structured summary for this hitch
+    LOG("[waitdiag] frame=%llu period=%.1fms game_sleep=%.1fms qempty=%d queue=%llx sends=%u sender_tid=%llu sender_lr=%llx latency=%.1fms sender_blocked=%s cause=%s\n",
+        (unsigned long long)frame, (double)period_ns / 1e6, (double)game_sleep_ns / 1e6,
+        qempty_dominant, (unsigned long long)game_queue_addr,
+        sends_during_hitch, (unsigned long long)sender_tid, (unsigned long long)sender_lr,
+        (double)send_receive_latency_ns / 1e6, sender_blocked_on, dominant_cause);
+}
+
+// Export structured waitdiag summary (called from Java export)
+void kernel_waitdiag_export_summary(char *out, size_t out_size) {
+    if (!settings_wait_diag || !settings_wait_diag()) {
+        snprintf(out, out_size, "wait_diag disabled\n");
+        return;
+    }
+
+    pthread_mutex_lock(&wait_diag_lock);
+    uint32_t hitch_n = wait_diag_hitch_count;
+    // Snapshot hitches
+    memcpy(wait_diag_hitches_snap, wait_diag_hitches, hitch_n * sizeof wait_diag_hitches[0]);
+    pthread_mutex_unlock(&wait_diag_lock);
+
+    // Cause totals
+    WaitDiagCauseTotal causes[4] = {0};  // 0=queue_empty, 1=queue_not_woken, 2=sync_wait, 3=other
+    for (uint32_t i = 0; i < hitch_n; i++) {
+        WaitDiagHitchSummary *h = &wait_diag_hitches_snap[i];
+        int idx = 3;
+        if (h->qempty_dominant == 1) idx = 0;
+        else if (h->qempty_dominant == 0) idx = 1;
+        else if (h->period_ns > 0 && h->game_sleep_ns < h->period_ns * 0.5) idx = 2;
+        causes[idx].hitch_count++;
+        causes[idx].total_ns += h->period_ns;
+    }
+
+    // Sender table (aggregate by sender_tid + sender_lr)
+    typedef struct {
+        uint64_t tid;
+        uint64_t lr;
+        uint32_t sends;
+        uint64_t total_interval_ns;
+        uint32_t interval_count;
+        uint64_t max_wait_ns;
+        char blocked_on[32];
+    } SenderStats;
+    SenderStats senders[16] = {0};
+    uint32_t sender_count = 0;
+
+    // We need to re-analyze from send snapshots (not kept across dumps)
+    // For now, use hitch summaries as proxy
+    for (uint32_t i = 0; i < hitch_n; i++) {
+        WaitDiagHitchSummary *h = &wait_diag_hitches_snap[i];
+        if (h->sender_tid == 0) continue;
+        int found = -1;
+        for (uint32_t j = 0; j < sender_count; j++) {
+            if (senders[j].tid == h->sender_tid && senders[j].lr == h->sender_lr) {
+                found = j;
+                break;
+            }
+        }
+        if (found == -1 && sender_count < 16) {
+            found = sender_count++;
+            senders[found].tid = h->sender_tid;
+            senders[found].lr = h->sender_lr;
+            strncpy(senders[found].blocked_on, h->sender_blocked_on, sizeof senders[found].blocked_on - 1);
+        }
+        if (found >= 0) {
+            senders[found].sends += h->sends_during_hitch;
+            // Approximate interval from period
+            if (h->period_ns > 0) {
+                senders[found].total_interval_ns += h->period_ns;
+                senders[found].interval_count++;
+            }
+        }
+    }
+
+    // Build output
+    size_t pos = 0;
+    pos += snprintf(out + pos, out_size > pos ? out_size - pos : 0,
+        "===== WAITDIAG v2 =====\n");
+    pos += snprintf(out + pos, out_size > pos ? out_size - pos : 0,
+        "[EXPORT_CONTROL] hitches_seen=%u hitches_summarized=%u sends_captured=0\n",
+        hitch_n, hitch_n);  // sends_captured=0 since we don't hook SendMessageQueue yet
+
+    // Hitch summaries
+    for (uint32_t i = 0; i < hitch_n; i++) {
+        WaitDiagHitchSummary *h = &wait_diag_hitches_snap[i];
+        const char *cause = "unknown";
+        if (h->qempty_dominant == 1) cause = "queue_empty";
+        else if (h->qempty_dominant == 0) cause = "queue_not_woken";
+        else if (h->game_sleep_ns < h->period_ns * 0.5) cause = "other";
+
+        pos += snprintf(out + pos, out_size > pos ? out_size - pos : 0,
+            "[HITCH_SUMMARY] frame=%llu period=%.1fms game_sleep=%.1fms qempty=%d queue=%llx sends=%u sender_tid=%llu sender_lr=%llx latency=%.1fms sender_blocked=%s cause=%s\n",
+            (unsigned long long)h->frame, (double)h->period_ns / 1e6, (double)h->game_sleep_ns / 1e6,
+            h->qempty_dominant, (unsigned long long)h->game_queue_addr,
+            h->sends_during_hitch, (unsigned long long)h->sender_tid, (unsigned long long)h->sender_lr,
+            (double)h->send_receive_latency_ns / 1e6, h->sender_blocked_on, cause);
+    }
+
+    // Cause totals
+    const char *cause_names[4] = {"queue_empty", "queue_not_woken", "sync_wait", "other"};
+    pos += snprintf(out + pos, out_size > pos ? out_size - pos : 0, "[CAUSE_TOTALS]");
+    for (int i = 0; i < 4; i++) {
+        if (causes[i].hitch_count > 0) {
+            pos += snprintf(out + pos, out_size > pos ? out_size - pos : 0,
+                " %s=%u/%.1fms", cause_names[i], causes[i].hitch_count, (double)causes[i].total_ns / 1e6);
+        }
+    }
+    pos += snprintf(out + pos, out_size > pos ? out_size - pos : 0, "\n");
+
+    // Sender table
+    pos += snprintf(out + pos, out_size > pos ? out_size - pos : 0, "[SENDER_TABLE]");
+    for (uint32_t i = 0; i < sender_count; i++) {
+        SenderStats *s = &senders[i];
+        double avg_interval = s->interval_count ? (double)s->total_interval_ns / s->interval_count / 1e6 : 0;
+        pos += snprintf(out + pos, out_size > pos ? out_size - pos : 0,
+            " tid=%llu lr=%llx sends=%u avg_int=%.1fms max_wait=%.1fms blocked=%s",
+            (unsigned long long)s->tid, (unsigned long long)s->lr, s->sends, avg_interval,
+            (double)s->max_wait_ns / 1e6, s->blocked_on);
+    }
+    pos += snprintf(out + pos, out_size > pos ? out_size - pos : 0, "\n");
 }
 
 // ------------------------------------------------------------------ wait synchronization
@@ -2113,6 +2403,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         bool wait_diag_on = settings_wait_diag && settings_wait_diag();
         WaitDiagContext wait_diag_ctx = {0, 0, 0};
         int32_t game_queue_empty = -1;  // -1 = unknown (not measured, invalid ptr, wrong site, diag off)
+        uint64_t game_queue_addr = 0;   // x19+504 value (0 if invalid or not measured)
         if (wait_diag_on) {
             wait_diag_ctx = wait_diag_context();  // frame of the sleep start
             // Only for the specific game thread sleep site we're investigating:
@@ -2125,6 +2416,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
                     uint64_t queue_ptr_addr = game_ctx + 504;
                     if (queue_ptr_addr + 8 <= GUEST_HI) {
                         uint64_t queue_ptr = *(uint64_t *)(uintptr_t)queue_ptr_addr;
+                        game_queue_addr = queue_ptr;  // capture for send tracking
                         if (queue_ptr == 0) {
                             game_queue_empty = 1;  // queue pointer is null -> empty
                         } else if (queue_ptr >= GUEST_LO && queue_ptr < GUEST_HI) {
@@ -2138,6 +2430,10 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
                     }
                 } else {
                     game_queue_empty = -1;  // game_ctx invalid -> unknown
+                }
+                // Update global game thread queue address for send tracking
+                if (game_queue_addr != 0) {
+                    g_game_thread_queue_addr = game_queue_addr;
                 }
             }
             // else: not the target site -> game_queue_empty stays -1 (unknown)
@@ -2155,7 +2451,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             slept += dt;
         }
         uint64_t actual = plat_now_ns() - start;
-        if (wait_diag_on) wait_diag_record_sleep(ns, actual, lr, lr2, &wait_diag_ctx, game_queue_empty);
+        if (wait_diag_on) wait_diag_record_sleep(ns, actual, lr, lr2, &wait_diag_ctx, game_queue_empty, game_queue_addr);
         if (slept) game_block_note(FRAME_DIAG_BLOCK_SLEEP, slept);
         if (t_cur) t_cur->wait_since = 0;
         break;
