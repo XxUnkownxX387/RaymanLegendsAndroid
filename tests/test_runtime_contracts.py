@@ -810,9 +810,13 @@ class WaitDiagInstrumentationTests(unittest.TestCase):
         self.assertIn("wait_diag_ctx = wait_diag_context();", sleep_case)
         self.assertLess(sleep_case.index("wait_diag_ctx = wait_diag_context();"), sleep_case.index("nanosleep(&ts, NULL);"))
         self.assertIn("wait_diag_record_sleep(ns, actual, lr, lr2, &wait_diag_ctx, game_queue_empty);", sleep_case)
-        # game_queue_empty is set for game=1 before the sleep loop
+        # game_queue_empty is set for game=1 before the sleep loop, but only for the specific LR we're investigating
         self.assertIn("game_queue_empty = 0;", sleep_case)
-        self.assertIn("if (wait_diag_ctx.game && t_cur) {", sleep_case)
+        self.assertIn("if (wait_diag_ctx.game && t_cur && lr == 0x1008581f8) {", sleep_case)
+        # Guest pointer validation before dereferencing x19
+        self.assertIn("game_ctx >= GUEST_LO && game_ctx < GUEST_HI", sleep_case)
+        self.assertIn("queue_ptr_addr + 8 <= GUEST_HI", sleep_case)
+        self.assertIn("queue_ptr >= GUEST_LO && queue_ptr < GUEST_HI", sleep_case)
         # No log line per SleepThread call.
         self.assertNotIn("LOG(\"[sleep]", sleep_case)
         self.assertNotIn("LOG(\"[waitdiag]", sleep_case)

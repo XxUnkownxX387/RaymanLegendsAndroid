@@ -2115,12 +2115,20 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         uint32_t game_queue_empty = 0;
         if (wait_diag_on) {
             wait_diag_ctx = wait_diag_context();  // frame of the sleep start
-            // For game thread: check if its work queue (at x19+504) is empty
-            if (wait_diag_ctx.game && t_cur) {
+            // Only for the specific game thread sleep site we're investigating:
+            // lr=0x1008581f8 (helper at 0x85815c, called from 0x855dec/0x855e6c -> lr2=0x100855df0/0x100855e70)
+            // This avoids dereferencing x19 on arbitrary threads/sleep sites.
+            if (wait_diag_ctx.game && t_cur && lr == 0x1008581f8) {
                 uint64_t game_ctx = t_cur->cpu.x[19];
-                if (game_ctx) {
-                    uint64_t queue_ptr = *(uint64_t *)(uintptr_t)(game_ctx + 504);
-                    if (queue_ptr == 0 || *(uint64_t *)(uintptr_t)queue_ptr == 0) {
+                // Validate guest pointer before dereferencing
+                if (game_ctx >= GUEST_LO && game_ctx < GUEST_HI) {
+                    uint64_t queue_ptr_addr = game_ctx + 504;
+                    if (queue_ptr_addr + 8 <= GUEST_HI) {
+                        uint64_t queue_ptr = *(uint64_t *)(uintptr_t)queue_ptr_addr;
+                        if (queue_ptr == 0 || (queue_ptr >= GUEST_LO && queue_ptr < GUEST_HI && *(uint64_t *)(uintptr_t)queue_ptr == 0)) {
+                            game_queue_empty = 1;
+                        }
+                    } else {
                         game_queue_empty = 1;
                     }
                 } else {

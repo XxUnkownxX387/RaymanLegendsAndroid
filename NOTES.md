@@ -893,3 +893,34 @@ indique si la file de travail du thread jeu (pointeur à `x19+504`, file `nn::os
 - But : distinguer les sleeps où le thread jeu n'avait **vraiment rien à faire** (`qempty=1`) de ceux où du travail était en file mais non traité (`qempty=0` — indiquerait un bug de réveil ou de priorité).
 
 Cette mesure permettra, au prochain export avec « Diagnostic d'attente » activé, de confirmer ou d'infirmer que les 309 sleeps `lr=1008581f8` `lr2=100855e70` (342 ms sur 523 ms bloqués) correspondent à une file vide (cause : producteur lent) ou non vide (cause : réveil manqué).
+
+### Fix : lecture sécurisée de qempty (commit 6549f1f → this commit)
+
+Le commit précédent crashait au démarrage (SIGSEGV à 0x207, x19=0xf) car la lecture
+de `x19+504` était tentée sur **tout** `SleepThread` avec `wait_diag_on`, sans vérifier :
+- que le thread est bien le thread jeu (`wait_diag_ctx.game`)
+- que le LR correspond au site ciblé (`0x1008581f8`)
+- que les pointeurs guest sont dans `[GUEST_LO, GUEST_HI)` avant déréférencement
+
+Correction dans `case 0x0B` (SleepThread) :
+```c
+if (wait_diag_on) {
+    wait_diag_ctx = wait_diag_context();
+    if (wait_diag_ctx.game && t_cur && lr == 0x1008581f8) {
+        uint64_t game_ctx = t_cur->cpu.x[19];
+        if (game_ctx >= GUEST_LO && game_ctx < GUEST_HI) {
+            uint64_t queue_ptr_addr = game_ctx + 504;
+            if (queue_ptr_addr + 8 <= GUEST_HI) {
+                uint64_t queue_ptr = *(uint64_t *)(uintptr_t)queue_ptr_addr;
+                if (queue_ptr == 0 || (queue_ptr >= GUEST_LO && queue_ptr < GUEST_HI && *(uint64_t *)(uintptr_t)queue_ptr == 0)) {
+                    game_queue_empty = 1;
+                }
+            } else { game_queue_empty = 1; }
+        } else { game_queue_empty = 1; }
+    }
+}
+```
+- `wait_diag` désactivé → rien n'est lu (coût nul)
+- `lr != 0x1008581f8` → rien n'est lu (autres sites de sleep non affectés)
+- Pointeurs validés avant chaque déréférencement
+- Test statique mis à jour (`test_wait_events_carry_thread_game_flag_and_frame`)
