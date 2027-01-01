@@ -1,6 +1,8 @@
-// Per-frame hitch diagnostics. Counters are always active and cheap (atomic accumulators); the
-// [hitch] log line is emitted for each frame whose period is over 25 ms, with its dominant cause.
-// The output is bounded (fixed line limit, fixed-size line) and exported by MainActivity.
+// Per-frame hitch diagnostics and bounded periodic telemetry. Counters are always active and cheap
+// (atomic accumulators); the [hitch] log line is emitted for each frame whose period is over 25 ms,
+// with its dominant cause. A [frame] summary (percentiles, waits, phase, device state) is emitted
+// every ~2 s. The output is bounded (fixed line limits, fixed-size lines) and exported by
+// MainActivity.
 #pragma once
 #include <stdint.h>
 
@@ -9,7 +11,8 @@ typedef enum {
     FRAME_DIAG_WAIT_PRESENT,
     FRAME_DIAG_WAIT_ACQUIRE,
     FRAME_DIAG_WAIT_MUTEX,
-    FRAME_DIAG_WAIT_GAME,
+    FRAME_DIAG_WAIT_GAME,    // render thread waiting for the game thread (q_more)
+    FRAME_DIAG_WAIT_RENDER,  // game thread waiting for the render thread (queue full, wait id, drain)
     FRAME_DIAG_WAIT_PACE,
     FRAME_DIAG_WAIT_COUNT
 } FrameDiagWait;
@@ -36,6 +39,11 @@ void frame_diag_texture_upload(uint64_t ns);
 // Bounded wait accounting for render-thread and presentation stalls (ns and count).
 void frame_diag_wait(FrameDiagWait kind, uint64_t ns);
 FrameDiagCounters frame_diag_take(void);
+
+// Records every presented frame for the periodic [frame] summary (game thread, once per frame).
+void frame_diag_frame(uint64_t frame, uint64_t period_ns, uint64_t game_ns, uint64_t render_ns,
+                      uint64_t gpu_ns, uint64_t blocked_ns, uint64_t vsync_ns, int present_interval,
+                      const FrameDiagCounters *c);
 
 // One bounded [hitch] line when period_ns > 25 ms. Times are host monotonic ns.
 void frame_diag_hitch(uint64_t frame, uint64_t period_ns, uint64_t game_ns, uint64_t render_ns,

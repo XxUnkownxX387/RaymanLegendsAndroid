@@ -654,3 +654,72 @@ construction puis lancement du jeu.
 - Validation locale : `python3 -m unittest discover -s tests` (OK),
   `python3 scripts/rlcheck.py` OK, `./gradlew :app:compileDebugKotlin` OK. Validation
   matérielle (ADB) restante : tactile, encoche, plein écran réel, audio et sélecteurs.
+
+## 2027-01-01 — télémétrie de performance et audits (Xiaomi 15T, Mali-G720)
+
+### Mesuré (ancien export, avant ce commit)
+
+Seul export disponible : `/storage/emulated/0/Download/raylegends-export.txt` (30 déc. 14:31, 512 lignes).
+- 75 lignes `[vk] t=`, FPS min 57,0 / médiane 60,0 / max 60,2 ; `maxms` médian 19–20 ms, max 121 ms.
+- 17 lignes `[hitch] frame=` + 2 `[hitch] game wait` (frames 3593–6597, 11934) ; `shader_build=0`,
+  `shader_wait=0`, `file=0`, `tex=0` sur ces hitches ; GPU 12–15 ms ; `vsync=8.32–8.33 ms`, `interval=1`.
+- Gros pics ~107–113 ms pendant des pics `upload=1564,9 MB` (chargement). Attentes `game=` dans
+  `wait[...]` jusqu'à 98 ms (frame 5795 : `game=53,2` + `game wait 49,7 ms: the game thread is svc` ;
+  frame 5847 : `game=33,2` + `29,0 ms: ... cpu`).
+- Aucune ligne `[power]`, aucune ligne `[frame]`, aucun `[pace]` : `plat_device_stats` restait à -1
+  (le report Java n'existait pas), donc pas de télémétrie thermique/fréquence/batterie et cap
+  thermique inactif.
+
+### Ajouté par ce commit (à mesurer sur appareil)
+
+- `runtime/frame_diag.{c,h}` : distinction `FRAME_DIAG_WAIT_GAME` (thread render attendant le jeu)
+  / `FRAME_DIAG_WAIT_RENDER` (thread jeu attendant le render : file pleine, wait_id, drain).
+  Attribution des causes `[hitch]` corrigée : `game-blocked`, `wait-game`, `wait-render` séparés de
+  `game-cpu` / `render-cpu` ; le suffixe `wait[...]` donne maintenant `game=` et `render=`.
+- Résumé périodique borné `[frame]` toutes ~2 s (lignes limitées à 1800, ligne fixe 768 octets) :
+  FPS et percentiles période (p50/p95/p99/max), moyenne/p95 jeu/render/GPU, bloqué moyen, cumul des
+  attentes par type, fichiers/shaders/textures, mode FPS, intervalle, vsync, phase
+  (`title`/`event`/`menu`/`world`/`load/other`), activité du thread jeu, et état appareil
+  (température batterie/SoC, %, watts, branché, statut thermique, headroom, CPU %, MHz des clusters,
+  RSS/mémoire disponible). Coût : accumulation en RAM par image, tri et lecture `plat_device_stats`
+  une fois par fenêtre de 2 s.
+- `MainActivity.kt` : export des lignes `[frame]` dans `===== FRAME =====` (400 dernières conservées).
+- `GameActivity.java` : report 1×/s via `BatteryManager` (température, %, tension/courant → watts,
+  branché) et `PowerManager` (statut thermique API 29+, headroom API 30+) vers
+  `nativeDeviceStats` ; `maxRefreshRate()` lit les modes de l'écran au lieu de renvoyer 60.
+  Cela active `g_ds`, le cap thermique `framepace_thermal_sample` et la télémétrie du résumé.
+- Tests statiques : `tests/test_runtime_contracts.py` (nouvelles causes, split d'attentes, résumé,
+  export `[frame]`, report Java).
+
+### Audit compilation release (vérifié dans les sources, pas encore re-mesuré sur appareil)
+
+- Runtime `main` / `rl_runtime` (`runtime/CMakeLists.txt`) : `-O2 -g -fno-strict-aliasing` quelle que
+  soit la variante Gradle ; C++17 (UI) / C++20 (app). Pas de `assert()` runtime dans les chemins
+  chauds (seulement des `_Static_assert` à la compilation) ; `-DNDEBUG` sans effet ici.
+- Code jeu recompilé sur l'appareil (`runtime/gamebuild.c`) : `-O1 -fno-strict-aliasing
+  -fno-sanitize=undefined -fno-stack-protector -g0 -fvisibility=hidden -fPIC`, cible
+  `aarch64-linux-musl` ; fonctions froides `optnone,noinline` et fichiers géants (`>15000` labels ou
+  `>60000` lignes) en `-O0`. Aucune liste `hot_functions_<version>.txt` embarquée aujourd'hui :
+  tout le code est à `-O1`. Le build Android développeur (`android/gamelib_id.cmake`) garde `-O2`
+  pour `raymangame.so`, mais l'APK release reconstruit le code jeu sur l'appareil avec les flags
+  ci-dessus.
+- Chemins chauds : `FN_ENTER` est gardé par `if (__builtin_expect(g_fnprof, 0))` (profilage off par
+  défaut) ; logs par image absents hors flags d'environnement (`LARECOMP_LOG_PACE`) ou événements
+  bornés (`[hitch]` 512 lignes, `[frame]` 1800 lignes, 1/2 s). `frame_diag_wait` ne fait que deux
+  additions atomiques relâchées par attente. Coût du résumé : ~0,01 % CPU (lecture sysfs/proc
+  toutes les 2 s).
+- Aucun écart d'optimisation Mali évident face à BOTWRecompAndroid : les mécanismes présents chez
+  BOTW (waiter/fence sequencé, AHB/import mémoire, tuiles Mali, cache de pipelines borné, ASTC/BC1,
+  précompilation shaders) le sont déjà ici ; BOTW a en plus `framegen.c/.h`, `address_space.c`,
+  `heaps.c` et quelques variantes, sans rapport direct avec les hitches observés.
+
+### Prochaine mesure à faire (scénario à jouer puis exporter)
+
+1. Lancer le jeu, laisser l'accueil/le menu se charger ~10 s, entrer dans un niveau.
+2. Jouer 60 s en mouvement continu (course, caméra), puis déclencher une zone chargée (plusieurs
+   ennemis/effets) ~20 s, ouvrir/fermer le menu pause et faire une sauvegarde.
+3. Revenir à l'accueil/au menu et utiliser l'export du diagnostic (`raylegends-export.txt`).
+4. Analyser en priorité `===== FRAME =====` (FPS/percentiles, `phase`, `game_thread`, `mode`,
+   thermique/fréquence) et `===== HITCH =====` (nouvelles causes `wait-game`/`wait-render`/
+   `game-blocked` vs `game-cpu`/`render-cpu` vs `gpu`), puis corriger la cause dominante démontrée,
+   un commit par correction. Aucun nouvel export appareil n'a encore été mesuré à ce stade.

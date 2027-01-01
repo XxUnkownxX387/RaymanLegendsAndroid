@@ -1354,6 +1354,10 @@ void kernel_game_activity(char *buf, size_t size) {
         else if (g_game_thread->wait_kind != WAIT_NONE || g_game_thread->wait_since != 0) act = "sleep";
     }
     if (path) snprintf(buf, size, "fichier %s", path);
+    else if (g_game_thread && g_game_thread->svc_now)
+        snprintf(buf, size, "svc #%u x0=%llx x1=%llx lr=%llx", (unsigned)(g_game_thread->svc_now - 1),
+                 (unsigned long long)g_game_thread->svc_args[0], (unsigned long long)g_game_thread->svc_args[1],
+                 (unsigned long long)g_game_thread->svc_lr);
     else snprintf(buf, size, "%s", act);
 }
 

@@ -1,12 +1,21 @@
 package com.raylegends.beta;
 
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.res.AssetManager;
 import android.content.res.Configuration;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
 import android.system.Os;
 import android.system.ErrnoException;
 import android.util.Log;
+import android.view.Display;
 
 import org.libsdl.app.SDLActivity;
 
@@ -33,6 +42,16 @@ import java.io.OutputStream;
 public class GameActivity extends SDLActivity {
 
     private static final String TAG = "GameActivity";
+    private static final long DEVICE_STATS_PERIOD_MS = 1000L;
+    private Handler deviceStatsHandler;
+    private final Runnable deviceStatsTask = new Runnable() {
+        @Override
+        public void run() {
+            reportDeviceStats();
+            Handler h = deviceStatsHandler;
+            if (h != null) h.postDelayed(this, DEVICE_STATS_PERIOD_MS);
+        }
+    };
 
     @Override
     protected String[] getLibraries() {
@@ -67,7 +86,83 @@ public class GameActivity extends SDLActivity {
             setShowWhenLocked(true);
             setTurnScreenOn(true);
         }
+        startDeviceStatsReporter();
     }
+
+    @Override
+    protected void onDestroy() {
+        stopDeviceStatsReporter();
+        super.onDestroy();
+    }
+
+    // Battery / thermal state for the native runtime (runtime/platform/android.c nativeDeviceStats:
+    // thermal cap in hle/framepace.c and the [frame] diagnostic summary). Public Android APIs only.
+    private void startDeviceStatsReporter() {
+        stopDeviceStatsReporter();
+        deviceStatsHandler = new Handler(Looper.getMainLooper());
+        deviceStatsHandler.post(deviceStatsTask);
+    }
+
+    private void stopDeviceStatsReporter() {
+        Handler h = deviceStatsHandler;
+        deviceStatsHandler = null;
+        if (h != null) h.removeCallbacks(deviceStatsTask);
+    }
+
+    private static void reportDeviceStats() {
+        try {
+            Context ctx = getContext();
+            if (ctx == null) return;
+            float battTempC = -1f, battPct = -1f, watts = -1f, headroom = -1f;
+            int thermal = -1, plugged = -1;
+            if (Build.VERSION.SDK_INT >= 29) {
+                PowerManager pm = ctx.getSystemService(PowerManager.class);
+                if (pm != null) {
+                    thermal = pm.getCurrentThermalStatus();
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        headroom = pm.getThermalHeadroom(10);
+                        if (Float.isNaN(headroom) || Float.isInfinite(headroom)) headroom = -1f;
+                    }
+                }
+            }
+            int voltageMv = 0;
+            try {
+                Intent b = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                if (b != null) {
+                    int temp = b.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
+                    if (temp != Integer.MIN_VALUE) battTempC = temp / 10f;
+                    int level = b.getIntExtra(BatteryManager.EXTRA_LEVEL, Integer.MIN_VALUE);
+                    int scale = b.getIntExtra(BatteryManager.EXTRA_SCALE, Integer.MIN_VALUE);
+                    if (level != Integer.MIN_VALUE && scale > 0) battPct = level * 100f / scale;
+                    plugged = b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+                    voltageMv = b.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
+                }
+            } catch (Throwable t) {
+                if (!deviceStatsBatteryWarned) {
+                    deviceStatsBatteryWarned = true;
+                    Log.w(TAG, "battery intent unavailable", t);
+                }
+            }
+            if (voltageMv > 0) {
+                BatteryManager bm = ctx.getSystemService(BatteryManager.class);
+                if (bm != null) {
+                    long currentUa = bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
+                    if (currentUa != Long.MIN_VALUE && currentUa != Integer.MIN_VALUE)
+                        watts = (float)(Math.abs((double)currentUa) * voltageMv / 1e9);
+                }
+            }
+            nativeDeviceStats(battTempC, battPct, watts, thermal, headroom, plugged);
+        } catch (Throwable t) {
+            // Native library not loaded yet / old build: retry on the next period.
+            if (!deviceStatsNativeWarned) {
+                deviceStatsNativeWarned = true;
+                Log.w(TAG, "device stats report failed", t);
+            }
+        }
+    }
+
+    private static boolean deviceStatsBatteryWarned;
+    private static boolean deviceStatsNativeWarned;
 
     // Le manifest demande sensorLandscape + configChanges pour cette activité :
     // une rotation ne recrée pas l'activité (sinon SDLActivity.onCreate verrouille
@@ -209,9 +304,31 @@ public class GameActivity extends SDLActivity {
     public static void setWifiLock(boolean on) {
     }
 
+    @SuppressWarnings("deprecation")
     public static float maxRefreshRate() {
-        return 60f;
+        try {
+            Activity act = getContext();
+            if (act == null) return 60f;
+            Display display = act.getWindowManager().getDefaultDisplay();
+            if (display == null) return 60f;
+            Display.Mode current = display.getMode();
+            float best = current != null ? current.getRefreshRate() : display.getRefreshRate();
+            Display.Mode[] modes = display.getSupportedModes();
+            if (modes != null && current != null) {
+                for (Display.Mode m : modes) {
+                    if (m.getPhysicalWidth() == current.getPhysicalWidth() &&
+                        m.getPhysicalHeight() == current.getPhysicalHeight())
+                        best = Math.max(best, m.getRefreshRate());
+                }
+            }
+            return best > 0f ? best : 60f;
+        } catch (Throwable t) {
+            return 60f;
+        }
     }
+
+    private static native void nativeDeviceStats(float battTempC, float battPct, float watts,
+                                                 int thermal, float headroom, int plugged);
 
     public static boolean driverErrorDialog(String msg) {
         return false;

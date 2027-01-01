@@ -503,8 +503,63 @@ class FrameDiagTests(unittest.TestCase):
         self.assertIn('LOG("[hitch]', diag)
         self.assertIn("further frames over 25 ms suppressed", diag)
         self.assertIn("char line[512]", diag)
-        for cause in ("gpu", "shader", "file", "texture", "game-cpu", "render-cpu", "cadence"):
+        for cause in (
+            "gpu",
+            "shader",
+            "file",
+            "texture",
+            "game-cpu",
+            "render-cpu",
+            "game-blocked",
+            "wait-game",
+            "wait-render",
+            "cadence",
+        ):
             self.assertIn(f'"{cause}"', diag)
+
+    def test_frame_diag_periodic_summary_and_export(self) -> None:
+        header = read(REPO_ROOT / "runtime" / "frame_diag.h")
+        diag = read(REPO_ROOT / "runtime" / "frame_diag.c")
+        for token in (
+            "#define FRAME_DIAG_SUMMARY_WINDOW_NS 2000000000ull",
+            "#define FRAME_DIAG_SUMMARY_LIMIT 1800u",
+            "void frame_diag_frame(uint64_t frame, uint64_t period_ns, uint64_t game_ns, uint64_t render_ns,",
+            "\"[frame] f=%llu win=%.2fs n=%u fps=%.1f per p50=%.1f",
+            "work game=%.1f/%.1f render=%.1f/%.1f gpu=%.1f/%.1f blocked=%.1f",
+            "wait[game=%.1f render=%.1f fence=%.1f present=%.1f acq=%.1f mutex=%.1f pace=%.1f]",
+            "phase=%s game_thread=%s dev %s",
+            "plat_device_stats(&ds);",
+            "kernel_game_activity(act, sizeof act);",
+            "if (now - g_win.start_ns >= FRAME_DIAG_SUMMARY_WINDOW_NS)",
+        ):
+            self.assertIn(token, diag)
+        self.assertIn("frame_diag_frame(", header)
+        ex = read(REPO_ROOT / "runtime" / "nvn" / "vulkan" / "exec.c")
+        self.assertIn("frame_diag_frame(diag_frame, p, p > wt ? p - wt : 0, diag_render_ns, diag_gpu_ns, wt,", ex)
+        main = read(REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "raylegends" / "beta" / "MainActivity.kt")
+        for token in (
+            "val frameLines = mutableListOf<String>()",
+            'if (line.trim().startsWith("[frame]")) {',
+            "if (frameLines.size > 400) frameLines.removeAt(0)",
+            'writer.write("\\n===== FRAME =====\\n")',
+            'for (l in frameLines) writer.write(l + "\\n")',
+        ):
+            self.assertIn(token, main)
+        game = read(REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "raylegends" / "beta" / "GameActivity.java")
+        for token in (
+            "private static native void nativeDeviceStats(float battTempC, float battPct, float watts,",
+            "startDeviceStatsReporter();",
+            "private static void reportDeviceStats()",
+            "BatteryManager.EXTRA_TEMPERATURE",
+            "BatteryManager.BATTERY_PROPERTY_CURRENT_NOW",
+            "Intent.ACTION_BATTERY_CHANGED",
+            "PowerManager",
+            "getCurrentThermalStatus()",
+            "getThermalHeadroom(10)",
+            "nativeDeviceStats(battTempC, battPct, watts, thermal, headroom, plugged);",
+            "display.getSupportedModes()",
+        ):
+            self.assertIn(token, game)
 
     def test_frame_diag_hooks_cover_file_shader_texture_gpu_and_cadence(self) -> None:
         fs = read(REPO_ROOT / "runtime" / "services" / "fs.c")
@@ -536,6 +591,7 @@ class FrameDiagTests(unittest.TestCase):
             "FRAME_DIAG_WAIT_ACQUIRE",
             "FRAME_DIAG_WAIT_MUTEX",
             "FRAME_DIAG_WAIT_GAME",
+            "FRAME_DIAG_WAIT_RENDER",
             "FRAME_DIAG_WAIT_PACE",
             "FRAME_DIAG_WAIT_COUNT",
         ):
@@ -547,8 +603,11 @@ class FrameDiagTests(unittest.TestCase):
         self.assertIn("void frame_diag_wait(FrameDiagWait kind, uint64_t ns)", diag)
         self.assertIn("atomic_exchange_explicit(&g_wait_ns[i], 0, memory_order_relaxed)", diag)
         self.assertIn("atomic_exchange_explicit(&g_wait_n[i], 0, memory_order_relaxed)", diag)
-        self.assertIn('strcmp(cause, "render-cpu") == 0 && blocked_ns >= 2000000ull', diag)
-        self.assertIn('" wait[fence=%.1f(%u) present=%.1f(%u) acq=%.1f(%u) mutex=%.1f(%u) game=%.1f(%u) pace=%.1f(%u)]"', diag)
+        self.assertIn("c->wait_ns[FRAME_DIAG_WAIT_RENDER] >= 2000000ull", diag)
+        self.assertIn(
+            '" wait[fence=%.1f(%u) present=%.1f(%u) acq=%.1f(%u) mutex=%.1f(%u) game=%.1f(%u) render=%.1f(%u) pace=%.1f(%u)]"',
+            diag,
+        )
         self.assertIn("cause, wait_suffix);", diag)
         ex = read(REPO_ROOT / "runtime" / "nvn" / "vulkan" / "exec.c")
         self.assertIn("frame_diag_wait(FRAME_DIAG_WAIT_FENCE", ex)
@@ -563,7 +622,8 @@ class FrameDiagTests(unittest.TestCase):
         self.assertIn("frame_diag_wait(FRAME_DIAG_WAIT_MUTEX", dev)
         async_c = read(REPO_ROOT / "runtime" / "nvn" / "vulkan" / "async.c")
         self.assertIn('#include "../../frame_diag.h"', async_c)
-        self.assertGreaterEqual(async_c.count("frame_diag_wait(FRAME_DIAG_WAIT_GAME"), 4)
+        self.assertEqual(async_c.count("frame_diag_wait(FRAME_DIAG_WAIT_GAME"), 1)
+        self.assertGreaterEqual(async_c.count("frame_diag_wait(FRAME_DIAG_WAIT_RENDER"), 3)
 
 
 class AudioTapExportTests(unittest.TestCase):
@@ -607,6 +667,7 @@ class GameThreadActivityTests(unittest.TestCase):
             "t->wait_since = 0;",
             "void kernel_game_activity(char *buf, size_t size) {",
             "if (g_game_thread->file_path) { act = \"fichier\"; path = g_game_thread->file_path; }",
+            '"svc #%u x0=%llx x1=%llx lr=%llx"',
             "void kernel_file_begin(const char *path, uint32_t op) {",
             "void kernel_file_end(void) {",
         ):

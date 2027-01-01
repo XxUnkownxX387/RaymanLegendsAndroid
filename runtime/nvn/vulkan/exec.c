@@ -649,6 +649,8 @@ void vk_pace_frame(void) {
         extern uint64_t vk_display_vsync_ns(void);
         diag_vsync_ns = vk_display_vsync_ns();
 #endif
+        frame_diag_frame(diag_frame, p, p > wt ? p - wt : 0, diag_render_ns, diag_gpu_ns, wt,
+                         diag_vsync_ns, diag_interval, &diag_c);
         frame_diag_hitch(diag_frame, p, p > wt ? p - wt : 0, diag_render_ns, diag_gpu_ns, wt,
                          diag_vsync_ns, diag_interval, &diag_c);
     }

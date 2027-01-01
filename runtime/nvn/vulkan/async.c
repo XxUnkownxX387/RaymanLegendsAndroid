@@ -149,7 +149,7 @@ static uint64_t push(int type, uint64_t a, void *p) {
         pthread_mutex_lock(&q_lock);
         uint64_t diag_wait_t0 = plat_now_ns();
         while (q_tail - q_head >= QN || (type == REQ_PRESENT && q_presents >= ahead)) pthread_cond_wait(&q_less, &q_lock);
-        frame_diag_wait(FRAME_DIAG_WAIT_GAME, plat_now_ns() - diag_wait_t0);
+        frame_diag_wait(FRAME_DIAG_WAIT_RENDER, plat_now_ns() - diag_wait_t0);
         pthread_mutex_unlock(&q_lock);
         kernel_blocking_end();
         vk_wd_leave(wm);
@@ -185,7 +185,7 @@ void vk_async_wait_id(uint64_t id) {
     pthread_mutex_lock(&q_lock);
     uint64_t diag_wait_t0 = plat_now_ns();
     while (q_done < id) pthread_cond_wait(&q_less, &q_lock);
-    frame_diag_wait(FRAME_DIAG_WAIT_GAME, plat_now_ns() - diag_wait_t0);
+    frame_diag_wait(FRAME_DIAG_WAIT_RENDER, plat_now_ns() - diag_wait_t0);
     pthread_mutex_unlock(&q_lock);
     kernel_blocking_end();
     vk_wd_leave(wm);
@@ -204,7 +204,7 @@ void vk_async_drain(void) {
     pthread_mutex_lock(&q_lock);
     uint64_t diag_wait_t0 = plat_now_ns();
     while (q_done < id) pthread_cond_wait(&q_less, &q_lock);
-    frame_diag_wait(FRAME_DIAG_WAIT_GAME, plat_now_ns() - diag_wait_t0);
+    frame_diag_wait(FRAME_DIAG_WAIT_RENDER, plat_now_ns() - diag_wait_t0);
     pthread_mutex_unlock(&q_lock);
     kernel_blocking_end();
     vk_wd_leave(wm);

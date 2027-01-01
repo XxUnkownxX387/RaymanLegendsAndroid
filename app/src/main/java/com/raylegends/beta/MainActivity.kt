@@ -363,6 +363,7 @@ class MainActivity : Activity(), LauncherHost {
         val fsOpenLines = mutableListOf<String>()
         val movieLines = mutableListOf<String>()
         val audioTapLines = mutableListOf<String>()
+        val frameLines = mutableListOf<String>()
         val hitchLines = mutableListOf<String>()
         val paceLines = mutableListOf<String>()
         var crashFound = false
@@ -381,6 +382,10 @@ class MainActivity : Activity(), LauncherHost {
             if (line.trim().startsWith("[fs-open]")) fsOpenLines.add(line)
             if (line.trim().startsWith("[movie]")) movieLines.add(line)
             if (line.trim().startsWith("[audio-tap]")) audioTapLines.add(line)
+            if (line.trim().startsWith("[frame]")) {
+                frameLines.add(line)
+                if (frameLines.size > 400) frameLines.removeAt(0)
+            }
             if (line.trim().startsWith("[hitch]")) hitchLines.add(line)
             if (line.trim().startsWith("[pace]")) paceLines.add(line)
         }
@@ -395,6 +400,8 @@ class MainActivity : Activity(), LauncherHost {
         for (l in movieLines) writer.write(l + "\n")
         writer.write("\n===== AUDIO TAP =====\n")
         for (l in audioTapLines) writer.write(l + "\n")
+        writer.write("\n===== FRAME =====\n")
+        for (l in frameLines) writer.write(l + "\n")
         writer.write("\n===== HITCH =====\n")
         for (l in hitchLines) writer.write(l + "\n")
         writer.write("\n===== PACE =====\n")
