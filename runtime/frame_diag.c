@@ -145,9 +145,6 @@ void frame_diag_hitch(uint64_t frame, uint64_t period_ns, uint64_t game_ns, uint
                 (unsigned long long)frame, FRAME_DIAG_HITCH_LIMIT);
         return;
     }
-    // Dump wait diag data for hitches > 50 ms
-    if (period_ns > 50000000ull) kernel_wait_diag_dump(frame, period_ns, cause);
-
     double p_ms = (double)period_ns / 1e6;
     double game_ms = (double)game_ns / 1e6, render_ms = (double)render_ns / 1e6, gpu_ms = (double)gpu_ns / 1e6;
     double file_ms = (double)c->file_ns / 1e6;
@@ -178,6 +175,9 @@ void frame_diag_hitch(uint64_t frame, uint64_t period_ns, uint64_t game_ns, uint
         uint64_t expected_ns = vsync_ns * (uint64_t)(present_interval > 0 ? present_interval : 1);
         if (period_ns * 2u >= expected_ns * 3u) cause = "cadence";
     }
+
+    // Dump wait diag data for hitches > 50 ms (after cause is computed)
+    if (period_ns > 50000000ull) kernel_wait_diag_dump(frame, period_ns, cause);
 
     char wait_suffix[512] = "";
     if (blocked_ns >= 2000000ull || c->wait_ns[FRAME_DIAG_WAIT_GAME] >= 2000000ull ||
