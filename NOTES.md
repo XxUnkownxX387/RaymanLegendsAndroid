@@ -723,3 +723,70 @@ Seul export disponible : `/storage/emulated/0/Download/raylegends-export.txt` (3
    thermique/fréquence) et `===== HITCH =====` (nouvelles causes `wait-game`/`wait-render`/
    `game-blocked` vs `game-cpu`/`render-cpu` vs `gpu`), puis corriger la cause dominante démontrée,
    un commit par correction. Aucun nouvel export appareil n'a encore été mesuré à ce stade.
+
+### Export `b09abcf` analysé et diagnostic complété (2027-01-01)
+
+Export : `raylegends-export.txt` du 1er janv. 10:28:00→10:29:32 (~92 s, frames 16885→22217),
+516 lignes. Seules les 500 dernières lignes du journal principal + sections d’export étaient
+présentes ; `===== FRAME =====`, `HITCH`, `PACE`, `TWATCH`, `FS OPEN`, `MOVIE`, `AUDIO TAP`
+étaient vides.
+- **Cause mesurée** : le journal natif préfixe chaque ligne par `HH:MM:SS.mmm `
+  (`runtime/platform/android.c` `log_file_line`), or `MainActivity.kt` testait
+  `line.trim().startsWith("[frame]")` etc. → aucun tag ne correspondait. Les 46 résumés
+  `[frame]` et 139 lignes `[hitch]` étaient pourtant bien dans le corps du journal.
+- **Correction (export)** : `logTagLine()` retire le préfixe `HH:MM:SS.mmm ` avant de tester les
+  tags ; les sections `FRAME`/`HITCH`/`PACE`/`TWATCH`/`FS OPEN`/`MOVIE`/`AUDIO TAP` sont
+  désormais réellement remplies (mêmes plafonds : 400 lignes `FRAME`, 500 lignes avant crash).
+  `isCrashMarker` reste inchangé (les marqueurs de crash ne portent pas d’horodatage).
+
+Télémétrie appareil mesurée dans le corps du journal (46 résumés `[frame]`) :
+- Batterie 35,6 °C constante, `plug=0`, charge 25 %, puissance 5,2–8,1 W sans tendance ;
+  `therm=0`, headroom 0,32–0,36, CPU 11–23 % ; fréquences variables (`400/2200/1000`,
+  `500/2200/2300`, `400/2000/1000` MHz) sans chute thermique corrélée. RSS ~4,1–4,3 GB,
+  disponible 1,65–1,85 GB. **`soc=-1.0C`** : aucune zone thermique SoC lisible sur cet appareil
+  (limite de l’API, pas un bug de report). `phase=unknown` (détection de phase indisponible) et
+  `mode=5` (120 fps demandé) alors que le jeu tourne à ~60 fps effectifs (grille vsync 8,32 ms).
+- FPS : min 40,0 / médiane 59,75 / max 61,0 ; moyenne pondérée ~58,15 fps ; ~186,6 frames
+  perdues équivalentes sur 92 s (~3,4 %). 109 hitches `[hitch] frame=` + 30 `[hitch] game wait`.
+  Excédent total sur 16,67 ms : 3 109,7 ms.
+  - `cadence` : n=24, 1 654,0 ms (53 %), médiane 88,2 ms, max 100,3 ms, 23/24 > 50 ms.
+    `blocked` de 64–83 ms (sauf 37,8 ms à 10:29:08), `game` 14–21 ms, render/GPU normaux,
+    `wait[]` quasi nul (present ≤ 7 ms). Les `[hitch] game wait` (73–96 ms) montrent le thread
+    render attendant le thread jeu. **Source exacte des 64–83 ms non ventilée** par les
+    compteurs `wait[]` (qui ne couvrent ni `kwait`, ni `SleepThread`, ni `core0_acquire`, ni
+    les attentes `kernel_blocking`, ni le sommeil de grille present).
+  - `wait-render` : n=70, 1 158,1 ms (37 %), médiane 30,9 ms, max 138,2 ms, 1 > 50 ms.
+    Rafales 10:28:39,7–42,9 et 10:28:48–53 : render 19–20 ms (p95 24–42 ms) contre GPU 6–8 ms ;
+    coïncide avec des pics `tex` (18,7 ms/102 ops ; 104,3 ms/188 ops) et `file` (104,3 ms/188 ;
+    75,9 ms/81) → chargement/streaming probable mais **non prouvé** comme cause du coût render.
+  - Autres : `game-cpu` 3 (87,2 ms), `gpu` 5 (81,7 ms), `texture` 3 (81,0 ms), `file` 2
+    (21,8 ms), `render-cpu` 1 (13,5 ms), `game-blocked` 1 (12,4 ms).
+- `[kernel] core 0` : 58 059–73 000 prises/30 s, longest 15,0/59,8/21,7 ms ; la fenêtre
+  10:28:38–10:29:08 a longest 21,7 ms alors que des blocs de 65–83 ms y surviennent → core 0
+  n’explique pas tout. `core_locks` par défaut = 1. `kernel_game_activity` échantillonné après
+  réveil affiche surtout `cpu` (souvent `svc #24 …`), donc inutilisable pour identifier le
+  blocage a posteriori.
+
+**Conclusion** : les données `b09abcf` ne permettent pas de corriger une cause de performance
+sans deviner (deux classes dominantes non attribuées : blocage de 64–83 ms du thread jeu et
+coût render de 19–20 ms). Aucun réglage qualité n’est modifié, aucun correctif perf n’est
+inventé dans ce commit. Instrumentation ajoutée pour trancher au prochain export :
+- `frame_diag_block(FrameDiagBlock, ns)` : ventilation du temps `blocked` du thread qui
+  présente (`g_blocked_ns`) par source — `sync` (WaitSynchronization), `mutex`, `condvar`,
+  `arbiter`, `sleep` (SleepThread), `core` (attente du tour core 0), `host`
+  (`kernel_blocking_begin/end` : GPU, file render, drains), `grid` (limiteur de présent /
+  vsync). Compteurs TLS par thread, relevés par `frame_diag_take()` sur le thread présentateur
+  (aucun atomique sur le chemin chaud), exposés en suffixe `blk[...]` dans `[frame]` et dans
+  `[hitch]` quand `blocked ≥ 2 ms`. La somme des catégories doit correspondre au `blocked`
+  affiché.
+- `kernel_game_last_block()` : instantané (seqlock) du dernier blocage terminé du thread jeu
+  (raison, durée, n° de SVC, LR), ajouté à `[hitch] game wait … ; last block …` pour savoir
+  pourquoi le thread jeu était en retard au lieu de l’échantillonner après réveil.
+- Tests statiques mis à jour/ajoutés (`tests/test_runtime_contracts.py`,
+  `tests/test_game_settings_ini.py`) ; 186 tests OK (1 skip), `scripts/rlcheck.py` OK,
+  `clang -fsyntax-only` OK sur `frame_diag.c`, `kernel.c`, `objects.c`, `exec.c`, `async.c`.
+
+**Prochain export attendu** : même scénario que ci-dessus ; lire `blk[...]` dans `FRAME`/`HITCH`
+pour attribuer les blocs de 64–83 ms (ex. `grid` = attente de cadence, `host` = GPU/queue
+render, `sync`/`sleep` = attentes jeu), et `last block` des `[hitch] game wait`. Corriger
+ensuite la source dominante démontrée, en un commit séparé.

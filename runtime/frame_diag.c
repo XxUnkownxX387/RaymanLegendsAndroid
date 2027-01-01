@@ -18,6 +18,10 @@ static _Atomic uint64_t g_texture_decode_ns, g_texture_upload_ns;
 static _Atomic uint32_t g_file_ops, g_shader_builds, g_shader_waits, g_texture_ops;
 static _Atomic uint64_t g_wait_ns[FRAME_DIAG_WAIT_COUNT];
 static _Atomic uint32_t g_wait_n[FRAME_DIAG_WAIT_COUNT];
+// Per-thread blocked-time attribution (plain TLS: only the calling thread updates it and
+// frame_diag_take() reads/resets it on the presenting thread).
+static __thread uint64_t tl_blocked_ns[FRAME_DIAG_BLOCK_COUNT];
+static __thread uint32_t tl_blocked_n[FRAME_DIAG_BLOCK_COUNT];
 static _Atomic uint32_t g_hitch_lines, g_hitch_suppressed;
 
 void frame_diag_file(uint64_t ns) {
@@ -51,6 +55,12 @@ void frame_diag_wait(FrameDiagWait kind, uint64_t ns) {
     atomic_fetch_add_explicit(&g_wait_n[kind], 1u, memory_order_relaxed);
 }
 
+void frame_diag_block(FrameDiagBlock kind, uint64_t ns) {
+    if ((unsigned)kind >= FRAME_DIAG_BLOCK_COUNT || !ns) return;
+    tl_blocked_ns[kind] += ns;
+    tl_blocked_n[kind]++;
+}
+
 FrameDiagCounters frame_diag_take(void) {
     FrameDiagCounters c = {
         .file_ns = atomic_exchange_explicit(&g_file_ns, 0, memory_order_relaxed),
@@ -67,17 +77,40 @@ FrameDiagCounters frame_diag_take(void) {
         c.wait_ns[i] = atomic_exchange_explicit(&g_wait_ns[i], 0, memory_order_relaxed);
         c.wait_n[i] = atomic_exchange_explicit(&g_wait_n[i], 0, memory_order_relaxed);
     }
+    for (int i = 0; i < FRAME_DIAG_BLOCK_COUNT; i++) {
+        c.blocked_ns[i] = tl_blocked_ns[i];
+        c.blocked_n[i] = tl_blocked_n[i];
+        tl_blocked_ns[i] = 0;
+        tl_blocked_n[i] = 0;
+    }
     return c;
+}
+
+// One bounded suffix attributing the presenting thread's blocked time by source.
+static void blk_suffix(const FrameDiagCounters *c, char *out, size_t size) {
+    snprintf(out, size,
+             "blk[sync=%.1f(%u) mutex=%.1f(%u) cond=%.1f(%u) arb=%.1f(%u) sleep=%.1f(%u) core=%.1f(%u) host=%.1f(%u) grid=%.1f(%u)]",
+             (double)c->blocked_ns[FRAME_DIAG_BLOCK_KWAIT_SYNC] / 1e6, c->blocked_n[FRAME_DIAG_BLOCK_KWAIT_SYNC],
+             (double)c->blocked_ns[FRAME_DIAG_BLOCK_KWAIT_MUTEX] / 1e6, c->blocked_n[FRAME_DIAG_BLOCK_KWAIT_MUTEX],
+             (double)c->blocked_ns[FRAME_DIAG_BLOCK_KWAIT_CONDVAR] / 1e6, c->blocked_n[FRAME_DIAG_BLOCK_KWAIT_CONDVAR],
+             (double)c->blocked_ns[FRAME_DIAG_BLOCK_KWAIT_ARBITER] / 1e6, c->blocked_n[FRAME_DIAG_BLOCK_KWAIT_ARBITER],
+             (double)c->blocked_ns[FRAME_DIAG_BLOCK_SLEEP] / 1e6, c->blocked_n[FRAME_DIAG_BLOCK_SLEEP],
+             (double)c->blocked_ns[FRAME_DIAG_BLOCK_CORE0] / 1e6, c->blocked_n[FRAME_DIAG_BLOCK_CORE0],
+             (double)c->blocked_ns[FRAME_DIAG_BLOCK_HOST] / 1e6, c->blocked_n[FRAME_DIAG_BLOCK_HOST],
+             (double)c->blocked_ns[FRAME_DIAG_BLOCK_GRID] / 1e6, c->blocked_n[FRAME_DIAG_BLOCK_GRID]);
 }
 
 // The game thread's current activity (kernel_game_activity): "cpu", "sleep", "mutex",
 // "condvar", "svc" or "fichier <path>".
 void kernel_game_activity(char *buf, size_t size);
+// The game thread's last completed block (kernel.c): reason, duration, svc and lr.
+void kernel_game_last_block(char *buf, size_t size);
 
 void frame_diag_game_wait(uint64_t wait_ns) {
     if (wait_ns <= FRAME_DIAG_HITCH_THRESHOLD_NS) return;
-    char act[256];
+    char act[256], last[192] = "none";
     kernel_game_activity(act, sizeof act);
+    kernel_game_last_block(last, sizeof last);
     uint32_t n = atomic_fetch_add_explicit(&g_hitch_lines, 1u, memory_order_relaxed);
     if (n >= FRAME_DIAG_HITCH_LIMIT) {
         if (atomic_fetch_add_explicit(&g_hitch_suppressed, 1u, memory_order_relaxed) == 0)
@@ -86,7 +119,8 @@ void frame_diag_game_wait(uint64_t wait_ns) {
         return;
     }
     char line[512];
-    snprintf(line, sizeof line, "[hitch] game wait %.1f ms: the game thread is %s", (double)wait_ns / 1e6, act);
+    snprintf(line, sizeof line, "[hitch] game wait %.1f ms: the game thread is %s; last block %s",
+             (double)wait_ns / 1e6, act, last);
     LOG("%s\n", line);
 }
 
@@ -133,7 +167,7 @@ void frame_diag_hitch(uint64_t frame, uint64_t period_ns, uint64_t game_ns, uint
         if (period_ns * 2u >= expected_ns * 3u) cause = "cadence";
     }
 
-    char wait_suffix[256] = "";
+    char wait_suffix[512] = "";
     if (blocked_ns >= 2000000ull || c->wait_ns[FRAME_DIAG_WAIT_GAME] >= 2000000ull ||
         c->wait_ns[FRAME_DIAG_WAIT_RENDER] >= 2000000ull) {
         snprintf(wait_suffix, sizeof wait_suffix,
@@ -145,8 +179,14 @@ void frame_diag_hitch(uint64_t frame, uint64_t period_ns, uint64_t game_ns, uint
                  (double)c->wait_ns[FRAME_DIAG_WAIT_GAME] / 1e6, c->wait_n[FRAME_DIAG_WAIT_GAME],
                  (double)c->wait_ns[FRAME_DIAG_WAIT_RENDER] / 1e6, c->wait_n[FRAME_DIAG_WAIT_RENDER],
                  (double)c->wait_ns[FRAME_DIAG_WAIT_PACE] / 1e6, c->wait_n[FRAME_DIAG_WAIT_PACE]);
+        if (blocked_ns >= 2000000ull) {
+            char blk[288];
+            blk_suffix(c, blk, sizeof blk);
+            size_t l = strlen(wait_suffix);
+            snprintf(wait_suffix + l, sizeof wait_suffix - l, " %s", blk);
+        }
     }
-    char line[512];
+    char line[768];
     snprintf(line, sizeof line,
              "[hitch] frame=%llu period=%.1fms game=%.1f render=%.1f gpu=%.1f file=%.1f(%u) "
              "shader_build=%.1f(%u) shader_wait=%.1f(%u) tex=%.1f(%u) blocked=%.1f vsync=%.2f interval=%d cause=%s%s",
@@ -192,6 +232,10 @@ static void diag_add_counters(FrameDiagCounters *d, const FrameDiagCounters *s) 
     for (int i = 0; i < FRAME_DIAG_WAIT_COUNT; i++) {
         d->wait_ns[i] += s->wait_ns[i];
         d->wait_n[i] += s->wait_n[i];
+    }
+    for (int i = 0; i < FRAME_DIAG_BLOCK_COUNT; i++) {
+        d->blocked_ns[i] += s->blocked_ns[i];
+        d->blocked_n[i] += s->blocked_n[i];
     }
 }
 
@@ -296,17 +340,19 @@ static void emit_summary(uint64_t now_ns) {
 #else
     snprintf(dev, sizeof dev, "n/a");
 #endif
-    char line[768];
+    char blk[288];
+    blk_suffix(c, blk, sizeof blk);
+    char line[1024];
     snprintf(line, sizeof line,
              "[frame] f=%llu win=%.2fs n=%u fps=%.1f per p50=%.1f p95=%.1f p99=%.1f max=%.1f hitch=%llu/50=%llu "
              "work game=%.1f/%.1f render=%.1f/%.1f gpu=%.1f/%.1f blocked=%.1f "
-             "wait[game=%.1f render=%.1f fence=%.1f present=%.1f acq=%.1f mutex=%.1f pace=%.1f] "
+             "wait[game=%.1f render=%.1f fence=%.1f present=%.1f acq=%.1f mutex=%.1f pace=%.1f] %s "
              "file=%.1f(%u) shader=%.1f/%.1f(%u/%u) tex=%.1f(%u) "
              "mode=%d interval=%d vsync=%.2f phase=%s game_thread=%s dev %s",
              (unsigned long long)g_win.last_frame, dt, n, (double)n / dt, per_p50, per_p95, per_p99, per_max,
              (unsigned long long)g_win.hitches, (unsigned long long)g_win.hitches50,
              avg_game, game_p95, avg_render, render_p95, avg_gpu, gpu_p95, avg_blocked,
-             w_game, w_render, w_fence, w_present, w_acq, w_mutex, w_pace,
+             w_game, w_render, w_fence, w_present, w_acq, w_mutex, w_pace, blk,
              file_ms, c->file_ops, shader_build_ms, shader_wait_ms, c->shader_builds, c->shader_waits,
              tex_ms, c->texture_ops, mode, g_win.interval, (double)g_win.vsync_ns / 1e6, phase, act, dev);
     LOG("%s\n", line);

@@ -5,6 +5,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "frame_diag.h"
 #include "hle.h"
 #include "kernel.h"
 
@@ -31,6 +32,54 @@ static __thread KThread *t_cur;
 
 // The main (game) thread: what it is currently doing (kernel_game_activity).
 static KThread *g_game_thread;
+
+// The main (game) thread's last completed block: reason, duration, svc and lr. Written by the
+// game thread when a block ends, read by the render thread when it waits for the game
+// (kernel_game_last_block -> [hitch] game wait): the activity sampled after the wait is often
+// just "cpu" again. Seqlock: seq odd while a record is being written.
+static struct {
+    uint32_t seq, kind, svc;
+    uint64_t ns, lr;
+} g_game_last_block;
+
+static void game_block_note(FrameDiagBlock kind, uint64_t ns) {
+    KThread *t = t_cur;
+    if (!t || t != g_game_thread || !ns) return;
+    uint32_t s = __atomic_load_n(&g_game_last_block.seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_game_last_block.seq, s + 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_game_last_block.kind, (uint32_t)kind, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_game_last_block.svc, (uint32_t)__atomic_load_n(&t->svc_now, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+    __atomic_store_n(&g_game_last_block.ns, ns, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_game_last_block.lr, t->cpu.x[30], __ATOMIC_RELAXED);
+    __atomic_store_n(&g_game_last_block.seq, s + 2, __ATOMIC_RELEASE);
+}
+
+void kernel_game_block_note(int kind, uint64_t ns) {
+    if (kind >= 0 && kind < FRAME_DIAG_BLOCK_COUNT) game_block_note((FrameDiagBlock)kind, ns);
+}
+
+void kernel_game_last_block(char *buf, size_t size) {
+    uint32_t kind = 0, svc = 0;
+    uint64_t ns = 0, lr = 0;
+    bool ok = false;
+    for (int tries = 0; tries < 8; tries++) {
+        uint32_t s0 = __atomic_load_n(&g_game_last_block.seq, __ATOMIC_ACQUIRE);
+        if (!s0) break;
+        if (s0 & 1u) continue;
+        kind = __atomic_load_n(&g_game_last_block.kind, __ATOMIC_RELAXED);
+        svc = __atomic_load_n(&g_game_last_block.svc, __ATOMIC_RELAXED);
+        ns = __atomic_load_n(&g_game_last_block.ns, __ATOMIC_RELAXED);
+        lr = __atomic_load_n(&g_game_last_block.lr, __ATOMIC_RELAXED);
+        if (__atomic_load_n(&g_game_last_block.seq, __ATOMIC_ACQUIRE) == s0) { ok = true; break; }
+    }
+    if (!ok) { snprintf(buf, size, "unknown"); return; }
+    static const char *names[FRAME_DIAG_BLOCK_COUNT] = {
+        "sync", "mutex", "condvar", "arbiter", "sleep", "core0", "host", "grid"
+    };
+    const char *name = kind < FRAME_DIAG_BLOCK_COUNT ? names[kind] : "?";
+    if (svc) snprintf(buf, size, "%s %.1f ms (svc #%u lr=%llx)", name, (double)ns / 1e6, svc - 1, (unsigned long long)lr);
+    else snprintf(buf, size, "%s %.1f ms (lr=%llx)", name, (double)ns / 1e6, (unsigned long long)lr);
+}
 
 // ------------------------------------------------------------------ handle table
 #define MAX_HANDLES 4096
@@ -127,11 +176,22 @@ __thread uint64_t g_blocked_ns;
 static bool kwait(int64_t timeout_ns, const struct timespec *ts) {
     if (!t_cur) pthread_once(&g_nothread_once, nothread_cond_init);
     pthread_cond_t *cv = t_cur ? &t_cur->cond : &g_nothread_cond;
+    KThread *t = t_cur;
+    bool sync_wait = t && t->in_sync_wait;
+    WaitKind wk = t ? t->wait_kind : WAIT_NONE;
     uint64_t t0 = plat_now_ns();
     bool r = true;
     if (timeout_ns < 0) pthread_cond_wait(cv, &g_klock);
     else r = pthread_cond_timedwait(cv, &g_klock, ts) == 0;
-    g_blocked_ns += plat_now_ns() - t0;
+    uint64_t dt = plat_now_ns() - t0;
+    g_blocked_ns += dt;
+    FrameDiagBlock bk = sync_wait || wk == WAIT_NONE ? FRAME_DIAG_BLOCK_KWAIT_SYNC
+                        : wk == WAIT_MUTEX ? FRAME_DIAG_BLOCK_KWAIT_MUTEX
+                        : wk == WAIT_CONDVAR ? FRAME_DIAG_BLOCK_KWAIT_CONDVAR
+                        : wk == WAIT_ARBITER ? FRAME_DIAG_BLOCK_KWAIT_ARBITER
+                        : FRAME_DIAG_BLOCK_KWAIT_SYNC;
+    frame_diag_block(bk, dt);
+    game_block_note(bk, dt);
     return r;
 }
 
@@ -435,6 +495,8 @@ static void core0_acquire(KThread *t) {
             pthread_cond_wait(&c0_cv, &c0_m);
         uint64_t now = plat_now_ns(), w = now - t0;
         g_blocked_ns += w;
+        frame_diag_block(FRAME_DIAG_BLOCK_CORE0, w);
+        game_block_note(FRAME_DIAG_BLOCK_CORE0, w);
         if (!core) {
             c0_stat.takes++, c0_stat.waited += w;
             if (w > c0_stat.longest) c0_stat.longest = w;
@@ -536,8 +598,13 @@ void kernel_blocking_end(void) {
     if (blocking_depth <= 0 || --blocking_depth) return;
     if (t_cur && t_cur->hle_depth > 0 && (core_locks & ~1u)) t_cur->turn_owed = true;
     else core0_acquire(t_cur);
-    if (blocking_t0) g_blocked_ns += plat_now_ns() - blocking_t0;
-    blocking_t0 = 0;
+    if (blocking_t0) {
+        uint64_t w = plat_now_ns() - blocking_t0;
+        g_blocked_ns += w;
+        frame_diag_block(FRAME_DIAG_BLOCK_HOST, w);
+        game_block_note(FRAME_DIAG_BLOCK_HOST, w);
+        blocking_t0 = 0;
+    }
 }
 
 // ---- for the freeze watchdog (vulkan/watchdog.c): who has core 0, and where it is.
@@ -1857,12 +1924,17 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             break;
         }
         if (t_cur) t_cur->wait_since = plat_now_ns();  // the thread is sleeping
+        uint64_t slept = 0;
         for (uint64_t end = plat_now_ns() + (uint64_t)ns, now; !g_rt_unwind && (now = plat_now_ns()) < end;) {
             uint64_t d = end - now < 50000000 ? end - now : 50000000;
             struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)};
             nanosleep(&ts, NULL);
-            g_blocked_ns += plat_now_ns() - now;
+            uint64_t dt = plat_now_ns() - now;
+            g_blocked_ns += dt;
+            frame_diag_block(FRAME_DIAG_BLOCK_SLEEP, dt);
+            slept += dt;
         }
+        if (slept) game_block_note(FRAME_DIAG_BLOCK_SLEEP, slept);
         if (t_cur) t_cur->wait_since = 0;
         break;
     }

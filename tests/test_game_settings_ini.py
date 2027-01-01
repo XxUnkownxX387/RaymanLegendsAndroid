@@ -109,7 +109,7 @@ class GameSettingsIniParityTests(unittest.TestCase):
     def test_pace_lines_are_exported(self) -> None:
         main = MAIN.read_text(encoding="utf-8")
         self.assertIn('val paceLines = mutableListOf<String>()', main)
-        self.assertIn('line.trim().startsWith("[pace]")', main)
+        self.assertIn('tag.startsWith("[pace]")', main)
         self.assertIn('writer.write("\\n===== PACE =====\\n")', main)
         self.assertIn("for (l in paceLines) writer.write(l + \"\\n\")", main)
 

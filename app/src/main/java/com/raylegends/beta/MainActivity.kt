@@ -334,6 +334,14 @@ class MainActivity : Activity(), LauncherHost {
         return t.startsWith("=====") && t.endsWith("=====")
     }
 
+    // Tag of a journal line: the native runtime prefixes every line with "HH:MM:SS.mmm "
+    // (runtime/platform/android.c log_file_line), so the tag is not at the start of the line.
+    private fun logTagLine(line: String): String {
+        val t = line.trimStart()
+        if (t.length > 13 && t[2] == ':' && t[5] == ':' && t[8] == '.' && t[12] == ' ') return t.substring(13)
+        return t
+    }
+
     private fun exportDiagnosticLog() {
         val message = exportDiagnosticLogToFile()
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
@@ -378,16 +386,17 @@ class MainActivity : Activity(), LauncherHost {
             } else {
                 crashLines.add(line)
             }
-            if (line.trim().startsWith("[twatch]")) twatchLines.add(line)
-            if (line.trim().startsWith("[fs-open]")) fsOpenLines.add(line)
-            if (line.trim().startsWith("[movie]")) movieLines.add(line)
-            if (line.trim().startsWith("[audio-tap]")) audioTapLines.add(line)
-            if (line.trim().startsWith("[frame]")) {
+            val tag = logTagLine(line)
+            if (tag.startsWith("[twatch]")) twatchLines.add(line)
+            if (tag.startsWith("[fs-open]")) fsOpenLines.add(line)
+            if (tag.startsWith("[movie]")) movieLines.add(line)
+            if (tag.startsWith("[audio-tap]")) audioTapLines.add(line)
+            if (tag.startsWith("[frame]")) {
                 frameLines.add(line)
                 if (frameLines.size > 400) frameLines.removeAt(0)
             }
-            if (line.trim().startsWith("[hitch]")) hitchLines.add(line)
-            if (line.trim().startsWith("[pace]")) paceLines.add(line)
+            if (tag.startsWith("[hitch]")) hitchLines.add(line)
+            if (tag.startsWith("[pace]")) paceLines.add(line)
         }
         val writer = FileWriter(dst)
         for (l in crashLines) writer.write(l + "\n")

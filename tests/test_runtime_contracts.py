@@ -249,23 +249,29 @@ class AndroidGameLibStorageTests(unittest.TestCase):
 
 
 class ExportTwatchTests(unittest.TestCase):
+    def test_export_matches_tags_after_timestamp_prefix(self) -> None:
+        main = read(REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "raylegends" / "beta" / "MainActivity.kt")
+        self.assertIn("private fun logTagLine(line: String): String {", main)
+        self.assertIn("if (t.length > 13 && t[2] == ':' && t[5] == ':' && t[8] == '.' && t[12] == ' ') return t.substring(13)", main)
+        self.assertIn("val tag = logTagLine(line)", main)
+
     def test_export_keeps_twatch_lines(self) -> None:
         main = read(REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "raylegends" / "beta" / "MainActivity.kt")
         self.assertIn("val twatchLines = mutableListOf<String>()", main)
-        self.assertIn("if (line.trim().startsWith(\"[twatch]\")) twatchLines.add(line)", main)
+        self.assertIn('if (tag.startsWith("[twatch]")) twatchLines.add(line)', main)
         self.assertIn("writer.write(\"\\n===== TWATCH =====\\n\")", main)
 
     def test_export_keeps_fs_open_failure_lines(self) -> None:
         main = read(REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "raylegends" / "beta" / "MainActivity.kt")
         self.assertIn("val fsOpenLines = mutableListOf<String>()", main)
-        self.assertIn('if (line.trim().startsWith("[fs-open]")) fsOpenLines.add(line)', main)
+        self.assertIn('if (tag.startsWith("[fs-open]")) fsOpenLines.add(line)', main)
         self.assertIn('writer.write("\\n===== FS OPEN =====\\n")', main)
         self.assertIn("for (l in fsOpenLines) writer.write(l + \"\\n\")", main)
 
     def test_export_keeps_movie_lines(self) -> None:
         main = read(REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "raylegends" / "beta" / "MainActivity.kt")
         self.assertIn("val movieLines = mutableListOf<String>()", main)
-        self.assertIn('if (line.trim().startsWith("[movie]")) movieLines.add(line)', main)
+        self.assertIn('if (tag.startsWith("[movie]")) movieLines.add(line)', main)
         self.assertIn('writer.write("\\n===== MOVIE =====\\n")', main)
         self.assertIn("for (l in movieLines) writer.write(l + \"\\n\")", main)
 
@@ -502,7 +508,7 @@ class FrameDiagTests(unittest.TestCase):
         self.assertIn("#define FRAME_DIAG_HITCH_LIMIT 512u", diag)
         self.assertIn('LOG("[hitch]', diag)
         self.assertIn("further frames over 25 ms suppressed", diag)
-        self.assertIn("char line[512]", diag)
+        self.assertIn("char line[768]", diag)
         for cause in (
             "gpu",
             "shader",
@@ -526,7 +532,8 @@ class FrameDiagTests(unittest.TestCase):
             "void frame_diag_frame(uint64_t frame, uint64_t period_ns, uint64_t game_ns, uint64_t render_ns,",
             "\"[frame] f=%llu win=%.2fs n=%u fps=%.1f per p50=%.1f",
             "work game=%.1f/%.1f render=%.1f/%.1f gpu=%.1f/%.1f blocked=%.1f",
-            "wait[game=%.1f render=%.1f fence=%.1f present=%.1f acq=%.1f mutex=%.1f pace=%.1f]",
+            "wait[game=%.1f render=%.1f fence=%.1f present=%.1f acq=%.1f mutex=%.1f pace=%.1f] %s",
+            "blk[sync=%.1f(%u) mutex=%.1f(%u) cond=%.1f(%u) arb=%.1f(%u) sleep=%.1f(%u) core=%.1f(%u) host=%.1f(%u) grid=%.1f(%u)]",
             "phase=%s game_thread=%s dev %s",
             "plat_device_stats(&ds);",
             "kernel_game_activity(act, sizeof act);",
@@ -539,7 +546,7 @@ class FrameDiagTests(unittest.TestCase):
         main = read(REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "raylegends" / "beta" / "MainActivity.kt")
         for token in (
             "val frameLines = mutableListOf<String>()",
-            'if (line.trim().startsWith("[frame]")) {',
+            'if (tag.startsWith("[frame]")) {',
             "if (frameLines.size > 400) frameLines.removeAt(0)",
             'writer.write("\\n===== FRAME =====\\n")',
             'for (l in frameLines) writer.write(l + "\\n")',
@@ -638,11 +645,11 @@ class AudioTapExportTests(unittest.TestCase):
     def test_export_keeps_audio_tap_and_hitch_lines(self) -> None:
         main = read(REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "raylegends" / "beta" / "MainActivity.kt")
         self.assertIn("val audioTapLines = mutableListOf<String>()", main)
-        self.assertIn('if (line.trim().startsWith("[audio-tap]")) audioTapLines.add(line)', main)
+        self.assertIn('if (tag.startsWith("[audio-tap]")) audioTapLines.add(line)', main)
         self.assertIn('writer.write("\\n===== AUDIO TAP =====\\n")', main)
         self.assertIn("for (l in audioTapLines) writer.write(l + \"\\n\")", main)
         self.assertIn("val hitchLines = mutableListOf<String>()", main)
-        self.assertIn('if (line.trim().startsWith("[hitch]")) hitchLines.add(line)', main)
+        self.assertIn('if (tag.startsWith("[hitch]")) hitchLines.add(line)', main)
         self.assertIn('writer.write("\\n===== HITCH =====\\n")', main)
         self.assertIn("for (l in hitchLines) writer.write(l + \"\\n\")", main)
 
@@ -683,16 +690,76 @@ class GameThreadActivityTests(unittest.TestCase):
     def test_frame_diag_game_wait_logs_the_game_thread_activity(self) -> None:
         fh = read(REPO_ROOT / "runtime" / "frame_diag.h")
         self.assertIn("void frame_diag_game_wait(uint64_t wait_ns);", fh)
+        kh = read(REPO_ROOT / "runtime" / "kernel.h")
+        kc = read(REPO_ROOT / "runtime" / "kernel.c")
         fc = read(REPO_ROOT / "runtime" / "frame_diag.c")
         for token in (
             "void frame_diag_game_wait(uint64_t wait_ns) {",
             "if (wait_ns <= FRAME_DIAG_HITCH_THRESHOLD_NS) return;",
             "kernel_game_activity(act, sizeof act);",
-            '"[hitch] game wait %.1f ms: the game thread is %s"',
+            "kernel_game_last_block(last, sizeof last);",
+            '"[hitch] game wait %.1f ms: the game thread is %s; last block %s"',
         ):
             self.assertIn(token, fc)
+        for token in (
+            "void kernel_game_last_block(char *buf, size_t size);",
+            "void kernel_game_block_note(int kind, uint64_t ns);",
+        ):
+            self.assertIn(token, kh)
+        for token in (
+            "static void game_block_note(FrameDiagBlock kind, uint64_t ns) {",
+            "void kernel_game_last_block(char *buf, size_t size) {",
+            "void kernel_game_block_note(int kind, uint64_t ns) {",
+            "game_block_note(bk, dt);",
+            "game_block_note(FRAME_DIAG_BLOCK_CORE0, w);",
+            "game_block_note(FRAME_DIAG_BLOCK_HOST, w);",
+            "game_block_note(FRAME_DIAG_BLOCK_SLEEP, slept);",
+        ):
+            self.assertIn(token, kc)
         async_c = read(REPO_ROOT / "runtime" / "nvn" / "vulkan" / "async.c")
         self.assertIn("frame_diag_game_wait(diag_wait_ns);", async_c)
+
+    def test_blocked_time_is_attributed_by_source(self) -> None:
+        header = read(REPO_ROOT / "runtime" / "frame_diag.h")
+        for token in (
+            "FRAME_DIAG_BLOCK_KWAIT_SYNC",
+            "FRAME_DIAG_BLOCK_KWAIT_MUTEX",
+            "FRAME_DIAG_BLOCK_KWAIT_CONDVAR",
+            "FRAME_DIAG_BLOCK_KWAIT_ARBITER",
+            "FRAME_DIAG_BLOCK_SLEEP",
+            "FRAME_DIAG_BLOCK_CORE0",
+            "FRAME_DIAG_BLOCK_HOST",
+            "FRAME_DIAG_BLOCK_GRID",
+            "FRAME_DIAG_BLOCK_COUNT",
+            "uint64_t blocked_ns[FRAME_DIAG_BLOCK_COUNT];",
+            "uint32_t blocked_n[FRAME_DIAG_BLOCK_COUNT];",
+            "void frame_diag_block(FrameDiagBlock kind, uint64_t ns);",
+        ):
+            self.assertIn(token, header)
+        fc = read(REPO_ROOT / "runtime" / "frame_diag.c")
+        for token in (
+            "static __thread uint64_t tl_blocked_ns[FRAME_DIAG_BLOCK_COUNT];",
+            "void frame_diag_block(FrameDiagBlock kind, uint64_t ns) {",
+            "c.blocked_ns[i] = tl_blocked_ns[i];",
+            "tl_blocked_ns[i] = 0;",
+            "d->blocked_ns[i] += s->blocked_ns[i];",
+            "static void blk_suffix(const FrameDiagCounters *c, char *out, size_t size) {",
+            "blk_suffix(c, blk, sizeof blk);",
+        ):
+            self.assertIn(token, fc)
+        kc = read(REPO_ROOT / "runtime" / "kernel.c")
+        self.assertIn('#include "frame_diag.h"', kc)
+        for token in (
+            "frame_diag_block(bk, dt);",
+            "frame_diag_block(FRAME_DIAG_BLOCK_CORE0, w);",
+            "frame_diag_block(FRAME_DIAG_BLOCK_HOST, w);",
+            "frame_diag_block(FRAME_DIAG_BLOCK_SLEEP, dt);",
+        ):
+            self.assertIn(token, kc)
+        obj = read(REPO_ROOT / "runtime" / "nvn" / "objects.c")
+        self.assertIn('#include "../frame_diag.h"', obj)
+        self.assertGreaterEqual(obj.count("frame_diag_block(FRAME_DIAG_BLOCK_GRID,"), 2)
+        self.assertGreaterEqual(obj.count("kernel_game_block_note(FRAME_DIAG_BLOCK_GRID,"), 2)
 
 
 class AudioCaptureStartTests(unittest.TestCase):

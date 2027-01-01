@@ -89,6 +89,10 @@ KThread *kernel_current_thread(void);
 // Game-thread activity (kernel_game_activity): describe the main (game) thread's current
 // activity: "cpu", "sleep", "mutex", "condvar", "svc" or "fichier <path>".
 void kernel_game_activity(char *buf, size_t size);
+// Last completed block of the main (game) thread: reason, duration, svc and lr.
+void kernel_game_last_block(char *buf, size_t size);
+// Note a completed block of the current thread when it is the main (game) thread.
+void kernel_game_block_note(int kind, uint64_t ns);
 // File operation hooks (fs.c): caller is the thread inside the file operation.
 void kernel_file_begin(const char *path, uint32_t op);
 void kernel_file_end(void);

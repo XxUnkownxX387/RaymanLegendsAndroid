@@ -17,6 +17,20 @@ typedef enum {
     FRAME_DIAG_WAIT_COUNT
 } FrameDiagWait;
 
+// Attribution of the presenting thread's blocked time (g_blocked_ns in kernel.c): where the
+// time outside its frame work went. The sum matches the [hitch]/[frame] "blocked" figure.
+typedef enum {
+    FRAME_DIAG_BLOCK_KWAIT_SYNC = 0,  // WaitSynchronization (events, fences, services)
+    FRAME_DIAG_BLOCK_KWAIT_MUTEX,
+    FRAME_DIAG_BLOCK_KWAIT_CONDVAR,
+    FRAME_DIAG_BLOCK_KWAIT_ARBITER,
+    FRAME_DIAG_BLOCK_SLEEP,            // SleepThread
+    FRAME_DIAG_BLOCK_CORE0,            // waiting for the virtual core's turn
+    FRAME_DIAG_BLOCK_HOST,             // kernel_blocking_begin/end (GPU, render queue, drains)
+    FRAME_DIAG_BLOCK_GRID,             // present frame limiter / vsync grid sleep
+    FRAME_DIAG_BLOCK_COUNT
+} FrameDiagBlock;
+
 typedef struct {
     uint64_t file_ns;
     uint64_t shader_build_ns;
@@ -24,11 +38,13 @@ typedef struct {
     uint64_t texture_decode_ns;
     uint64_t texture_upload_ns;
     uint64_t wait_ns[FRAME_DIAG_WAIT_COUNT];
+    uint64_t blocked_ns[FRAME_DIAG_BLOCK_COUNT];
     uint32_t file_ops;
     uint32_t shader_builds;
     uint32_t shader_waits;
     uint32_t texture_ops;
     uint32_t wait_n[FRAME_DIAG_WAIT_COUNT];
+    uint32_t blocked_n[FRAME_DIAG_BLOCK_COUNT];
 } FrameDiagCounters;
 
 void frame_diag_file(uint64_t ns);
@@ -38,6 +54,9 @@ void frame_diag_texture_decode(uint64_t ns);
 void frame_diag_texture_upload(uint64_t ns);
 // Bounded wait accounting for render-thread and presentation stalls (ns and count).
 void frame_diag_wait(FrameDiagWait kind, uint64_t ns);
+// Blocked-time attribution (called by the thread whose g_blocked_ns is counted; per-thread
+// counters collected by frame_diag_take() on the presenting thread).
+void frame_diag_block(FrameDiagBlock kind, uint64_t ns);
 FrameDiagCounters frame_diag_take(void);
 
 // Records every presented frame for the periodic [frame] summary (game thread, once per frame).

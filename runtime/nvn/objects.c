@@ -4,6 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "../frame_diag.h"
 #include "../kernel.h"
 #include "../settings.h"
 #include "../framepace.h"
@@ -1671,6 +1672,8 @@ NVN(nvnQueuePresentTexture) {
             if (last && t0 < target) plat_sleep_until_ns(target);
             uint64_t t1 = plat_now_ns();
             g_blocked_ns += t1 - t0;
+            frame_diag_block(FRAME_DIAG_BLOCK_GRID, t1 - t0);
+            kernel_game_block_note(FRAME_DIAG_BLOCK_GRID, t1 - t0);
             // A frame late by up to catchup periods keeps the grid: the next ones go out without waiting until they are
             // back on it. With FIFO (Frame rate 120: vulkan/device.c present_mode) the frames that catch up wait in the
             // swapchain's queue, so the game runs a frame ahead of the screen and the next late frame (RLG1's world
@@ -1726,7 +1729,10 @@ NVN(nvnQueuePresentTexture) {
         } else if (on) {
             uint64_t want = last_vs + (uint64_t)n, t0 = plat_now_ns();
             while (__atomic_load_n(&g_vsync_count, __ATOMIC_RELAXED) < want) usleep(500);
-            g_blocked_ns += plat_now_ns() - t0;
+            uint64_t dt = plat_now_ns() - t0;
+            g_blocked_ns += dt;
+            frame_diag_block(FRAME_DIAG_BLOCK_GRID, dt);
+            kernel_game_block_note(FRAME_DIAG_BLOCK_GRID, dt);
             last_vs = __atomic_load_n(&g_vsync_count, __ATOMIC_RELAXED);
         }
     }
