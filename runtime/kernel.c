@@ -4,6 +4,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/mman.h>
 
 #include "frame_diag.h"
 #include "hle.h"
@@ -1685,6 +1686,7 @@ typedef struct {
     uint64_t sender_lr;
     uint64_t send_receive_latency_ns;
     char sender_blocked_on[32];
+    char frame_cause[32];  // cause from frame_diag_hitch (gpu, shader, file, texture, render-cpu, game-cpu, wait-render, wait-game, game-blocked, cadence, other)
 } WaitDiagHitchSummary;
 
 // Cause totals
@@ -1780,6 +1782,118 @@ static void wait_diag_record_send(uint64_t queue_addr, uint64_t sender_lr, uint6
     pthread_mutex_unlock(&wait_diag_lock);
 }
 
+// SendMessageQueue hook: intercepts calls to nn::os::SendMessageQueue
+// Trampoline at 0xdb9f00 (SendMessageQueue) -> we patch it to call our hook first
+static uint8_t g_sendmsg_trampoline_orig[16];  // original 16 bytes of trampoline
+static bool g_sendmsg_hook_installed = false;
+
+// Hook function: called instead of SendMessageQueue trampoline
+// x0 = queue (MessageQueueType*), x1 = message
+// We check if queue matches game thread's queue, record send, then call original
+static void wait_diag_sendmsg_hook(uint64_t queue, uint64_t msg) {
+    // Record send if targeting game thread's queue
+    if (settings_wait_diag && settings_wait_diag() && queue != 0 && queue == g_game_thread_queue_addr) {
+        uint64_t lr = 0, lr2 = 0;
+        if (t_cur) {
+            lr = t_cur->cpu.x[30];
+            uint64_t fp = t_cur->cpu.x[29];
+            if (fp >= GUEST_LO && fp + 16 <= GUEST_HI && !(fp & 7)) {
+                lr2 = *(const uint64_t *)(uintptr_t)(fp + 8);
+            }
+        }
+        wait_diag_record_send(queue, lr, lr2);
+    }
+    // Call original SendMessageQueue via saved trampoline
+    typedef void (*sendmsg_fn_t)(uint64_t, uint64_t);
+    ((sendmsg_fn_t)(uintptr_t)g_sendmsg_trampoline_orig)(queue, msg);
+}
+
+// Install hook on SendMessageQueue trampoline at 0xdb9f00
+static void wait_diag_install_sendmsg_hook(void) {
+    if (g_sendmsg_hook_installed) return;
+    if (!settings_wait_diag || !settings_wait_diag()) return;
+
+    // Verify trampoline at 0xdb9f00 matches expected pattern
+    const uint8_t *trampoline = (const uint8_t *)(uintptr_t)0xdb9f00;
+    // Expected: adrp x16, 0x195f000; ldr x17, [x16, #3744]; add x16, x16, #0xea0; br x17
+    // Bytes: d0 5d 30 f0  11 52 47 f9  10 82 3a 91  20 02 1f d6
+    static const uint8_t expected[16] = {
+        0xd0, 0x5d, 0x30, 0xf0,  // adrp x16, 0x195f000
+        0x11, 0x52, 0x47, 0xf9,  // ldr x17, [x16, #3744]
+        0x10, 0x82, 0x3a, 0x91,  // add x16, x16, #0xea0
+        0x20, 0x02, 0x1f, 0xd6   // br x17
+    };
+    for (int i = 0; i < 16; i++) {
+        if (trampoline[i] != expected[i]) {
+            LOG("[waitdiag] SendMessageQueue trampoline mismatch at offset %d: got %02x expected %02x\n", i, trampoline[i], expected[i]);
+            return;
+        }
+    }
+
+    // Save original trampoline
+    memcpy(g_sendmsg_trampoline_orig, trampoline, 16);
+
+    // Replace with branch to our hook
+    // We need to write a branch to wait_diag_sendmsg_hook
+    // Use a literal pool or direct branch if in range
+    // For simplicity, use a trampoline in writable memory
+    // But we can't easily allocate executable memory here.
+    // Alternative: overwrite with ldr x17, =hook_addr; br x17 (12 bytes)
+    // Need to place hook address in a literal pool.
+    // Since we can't easily do that, we'll use a different approach:
+    // Overwrite the first instruction (adrp) with a branch to a stub in our code
+    // that then calls the hook and the original.
+
+    // For now, use a simpler approach: overwrite with bl to our hook
+    // bl encoding: 100101 imm26
+    // But the trampoline is in .text (RX), we can't write to it without mprotect.
+
+    // Actually, the trampoline is in the NSO text section which is mapped RX.
+    // We need mprotect to make it writable.
+    // For Android, we can use mprotect on the page.
+
+    uintptr_t page = (uintptr_t)trampoline & ~0xfff;
+    if (mprotect((void *)page, 4096, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        LOG("[waitdiag] Failed to mprotect SendMessageQueue trampoline page\n");
+        return;
+    }
+
+    // Write branch to our hook: we'll use a 12-byte sequence
+    // ldr x17, [pc, #4]  (loads address from next instruction)
+    // br x17
+    // .quad hook_address
+    uintptr_t hook_addr = (uintptr_t)wait_diag_sendmsg_hook;
+    uint32_t insn1 = 0x58000011;  // ldr x17, [pc, #4]
+    uint32_t insn2 = 0xd61f0220;  // br x17
+    uint32_t *tramp32 = (uint32_t *)trampoline;
+    tramp32[0] = insn1;
+    tramp32[1] = insn2;
+    *(uint64_t *)(tramp32 + 2) = hook_addr;
+
+    // Restore protection
+    mprotect((void *)page, 4096, PROT_READ | PROT_EXEC);
+    __builtin___clear_cache((void *)trampoline, (void *)(trampoline + 16));
+
+    g_sendmsg_hook_installed = true;
+    LOG("[waitdiag] SendMessageQueue hook installed at 0xdb9f00\n");
+}
+
+// Remove hook (restore original trampoline)
+static void wait_diag_remove_sendmsg_hook(void) {
+    if (!g_sendmsg_hook_installed) return;
+    uintptr_t page = (uintptr_t)0xdb9f00 & ~0xfff;
+    if (mprotect((void *)page, 4096, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) {
+        uint32_t *tramp32 = (uint32_t *)0xdb9f00;
+        for (int i = 0; i < 4; i++) {
+            tramp32[i] = *(uint32_t *)(g_sendmsg_trampoline_orig + i * 4);
+        }
+        mprotect((void *)page, 4096, PROT_READ | PROT_EXEC);
+        __builtin___clear_cache((void *)0xdb9f00, (void *)0xdb9f10);
+    }
+    g_sendmsg_hook_installed = false;
+    LOG("[waitdiag] SendMessageQueue hook removed\n");
+}
+
 // Record a receive from the game thread's queue
 static void wait_diag_record_receive(uint64_t queue_addr) {
     if (!settings_wait_diag || !settings_wait_diag()) return;
@@ -1841,7 +1955,7 @@ static void wait_diag_note_sync_result(uint64_t token, uint32_t signaled_handle,
 }
 
 // Called by frame_diag_hitch when period > 50 ms: analyzes buffered wait diag data and produces structured summary.
-void kernel_wait_diag_dump(uint64_t frame, uint64_t period_ns) {
+void kernel_wait_diag_dump(uint64_t frame, uint64_t period_ns, const char *frame_cause) {
     if (!settings_wait_diag || !settings_wait_diag()) return;
     if (period_ns <= 50000000ull) return;  // only for hitches > 50 ms
 
@@ -1940,6 +2054,9 @@ void kernel_wait_diag_dump(uint64_t frame, uint64_t period_ns) {
         h->send_receive_latency_ns = send_receive_latency_ns;
         strncpy(h->sender_blocked_on, sender_blocked_on, sizeof h->sender_blocked_on - 1);
         h->sender_blocked_on[sizeof h->sender_blocked_on - 1] = '\0';
+        // Store frame_diag cause (e.g., "queue_empty", "gpu", "shader", "file", "texture", "render-cpu", "game-cpu", "wait-render", "wait-game", "game-blocked", "cadence", "other")
+        strncpy(h->frame_cause, frame_cause ? frame_cause : "unknown", sizeof h->frame_cause - 1);
+        h->frame_cause[sizeof h->frame_cause - 1] = '\0';
     }
     pthread_mutex_unlock(&wait_diag_lock);
 
@@ -1964,16 +2081,44 @@ void kernel_waitdiag_export_summary(char *out, size_t out_size) {
     memcpy(wait_diag_hitches_snap, wait_diag_hitches, hitch_n * sizeof wait_diag_hitches[0]);
     pthread_mutex_unlock(&wait_diag_lock);
 
-    // Cause totals
-    WaitDiagCauseTotal causes[4] = {0};  // 0=queue_empty, 1=queue_not_woken, 2=sync_wait, 3=other
+    // Cause totals - map frame_diag causes to user-friendly categories
+    // Categories: "cette file" (queue_empty), "GPU", "calcul", "autre attente", "inconnu"
+    typedef struct {
+        const char *name;
+        int hitch_count;
+        uint64_t total_ns;
+    } CauseCategory;
+    CauseCategory categories[5] = {
+        {"cette file", 0, 0},
+        {"GPU", 0, 0},
+        {"calcul", 0, 0},
+        {"autre attente", 0, 0},
+        {"inconnu", 0, 0}
+    };
+
     for (uint32_t i = 0; i < hitch_n; i++) {
         WaitDiagHitchSummary *h = &wait_diag_hitches_snap[i];
-        int idx = 3;
-        if (h->qempty_dominant == 1) idx = 0;
-        else if (h->qempty_dominant == 0) idx = 1;
-        else if (h->period_ns > 0 && h->game_sleep_ns < h->period_ns * 0.5) idx = 2;
-        causes[idx].hitch_count++;
-        causes[idx].total_ns += h->period_ns;
+        int cat_idx = 4;  // inconnu
+
+        // Use frame_diag cause if available, otherwise fall back to wait_diag data
+        if (h->frame_cause[0] != '\0' && strcmp(h->frame_cause, "unknown") != 0) {
+            const char *fc = h->frame_cause;
+            if (strcmp(fc, "queue_empty") == 0) cat_idx = 0;  // cette file
+            else if (strcmp(fc, "gpu") == 0 || strcmp(fc, "shader") == 0 || strcmp(fc, "texture") == 0) cat_idx = 1;  // GPU
+            else if (strcmp(fc, "render-cpu") == 0 || strcmp(fc, "game-cpu") == 0) cat_idx = 2;  // calcul
+            else if (strcmp(fc, "file") == 0 || strcmp(fc, "wait-render") == 0 || strcmp(fc, "wait-game") == 0 ||
+                     strcmp(fc, "game-blocked") == 0 || strcmp(fc, "cadence") == 0) cat_idx = 3;  // autre attente
+            else if (strcmp(fc, "sync_wait") == 0) cat_idx = 3;  // autre attente
+        } else {
+            // Fall back to wait_diag data
+            if (h->qempty_dominant == 1) cat_idx = 0;  // cette file
+            else if (h->qempty_dominant == 0) cat_idx = 3;  // autre attente (queue_not_woken)
+            else if (h->period_ns > 0 && h->game_sleep_ns < h->period_ns * 0.5) cat_idx = 3;  // autre attente
+            else cat_idx = 4;  // inconnu
+        }
+
+        categories[cat_idx].hitch_count++;
+        categories[cat_idx].total_ns += h->period_ns;
     }
 
     // Sender table (aggregate by sender_tid + sender_lr)
@@ -2022,32 +2167,33 @@ void kernel_waitdiag_export_summary(char *out, size_t out_size) {
     pos += snprintf(out + pos, out_size > pos ? out_size - pos : 0,
         "===== WAITDIAG v2 =====\n");
     pos += snprintf(out + pos, out_size > pos ? out_size - pos : 0,
-        "[EXPORT_CONTROL] hitches_seen=%u hitches_summarized=%u sends_captured=0\n",
-        hitch_n, hitch_n);  // sends_captured=0 since we don't hook SendMessageQueue yet
+        "[EXPORT_CONTROL] hitches_seen=%u hitches_summarized=%u sends_captured=%u\n",
+        hitch_n, hitch_n, wait_diag_send_count);  // sends_captured from current buffer
 
     // Hitch summaries
     for (uint32_t i = 0; i < hitch_n; i++) {
         WaitDiagHitchSummary *h = &wait_diag_hitches_snap[i];
-        const char *cause = "unknown";
-        if (h->qempty_dominant == 1) cause = "queue_empty";
-        else if (h->qempty_dominant == 0) cause = "queue_not_woken";
-        else if (h->game_sleep_ns < h->period_ns * 0.5) cause = "other";
+        const char *cause = "inconnu";
+        if (h->frame_cause[0] != '\0' && strcmp(h->frame_cause, "unknown") != 0) {
+            cause = h->frame_cause;
+        } else if (h->qempty_dominant == 1) cause = "cette file";
+        else if (h->qempty_dominant == 0) cause = "autre attente";
+        else if (h->game_sleep_ns < h->period_ns * 0.5) cause = "autre attente";
 
         pos += snprintf(out + pos, out_size > pos ? out_size - pos : 0,
-            "[HITCH_SUMMARY] frame=%llu period=%.1fms game_sleep=%.1fms qempty=%d queue=%llx sends=%u sender_tid=%llu sender_lr=%llx latency=%.1fms sender_blocked=%s cause=%s\n",
+            "[HITCH_SUMMARY] frame=%llu period=%.1fms game_sleep=%.1fms qempty=%d queue=%llx sends=%u sender_tid=%llu sender_lr=%llx latency=%.1fms sender_blocked=%s cause=%s frame_cause=%s\n",
             (unsigned long long)h->frame, (double)h->period_ns / 1e6, (double)h->game_sleep_ns / 1e6,
             h->qempty_dominant, (unsigned long long)h->game_queue_addr,
             h->sends_during_hitch, (unsigned long long)h->sender_tid, (unsigned long long)h->sender_lr,
-            (double)h->send_receive_latency_ns / 1e6, h->sender_blocked_on, cause);
+            (double)h->send_receive_latency_ns / 1e6, h->sender_blocked_on, cause, h->frame_cause);
     }
 
-    // Cause totals
-    const char *cause_names[4] = {"queue_empty", "queue_not_woken", "sync_wait", "other"};
+    // Cause totals by category
     pos += snprintf(out + pos, out_size > pos ? out_size - pos : 0, "[CAUSE_TOTALS]");
-    for (int i = 0; i < 4; i++) {
-        if (causes[i].hitch_count > 0) {
+    for (int i = 0; i < 5; i++) {
+        if (categories[i].hitch_count > 0) {
             pos += snprintf(out + pos, out_size > pos ? out_size - pos : 0,
-                " %s=%u/%.1fms", cause_names[i], causes[i].hitch_count, (double)causes[i].total_ns / 1e6);
+                " %s=%u/%.1fms", categories[i].name, categories[i].hitch_count, (double)categories[i].total_ns / 1e6);
         }
     }
     pos += snprintf(out + pos, out_size > pos ? out_size - pos : 0, "\n");
@@ -2405,6 +2551,12 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         int32_t game_queue_empty = -1;  // -1 = unknown (not measured, invalid ptr, wrong site, diag off)
         uint64_t game_queue_addr = 0;   // x19+504 value (0 if invalid or not measured)
         if (wait_diag_on) {
+            // Install SendMessageQueue hook on first wait_diag sleep (lazy init)
+            static bool hook_installed = false;
+            if (!hook_installed) {
+                wait_diag_install_sendmsg_hook();
+                hook_installed = true;
+            }
             wait_diag_ctx = wait_diag_context();  // frame of the sleep start
             // Only for the specific game thread sleep site we're investigating:
             // lr=0x1008581f8 (helper at 0x85815c: ldr x0, [x19, #504] -> bl 0xa0cc68)
@@ -2753,6 +2905,8 @@ void kernel_stop_threads(void (*idle)(void)) {
 // can still point at some (vi.c's vsync event, signalled by its host timer thread).
 void kernel_reset(void) {
     pthread_mutex_lock(&g_klock);
+    // Remove SendMessageQueue hook if installed
+    wait_diag_remove_sendmsg_hook();
 #ifdef __ANDROID__
     pthread_mutex_lock(&c0_m);
     memset(cq, 0, sizeof cq);

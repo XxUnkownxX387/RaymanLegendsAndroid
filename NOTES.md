@@ -1008,3 +1008,44 @@ Replaces raw `[waitdiag] sleep[]`/`sync[]` dumps with structured analysis answer
 
 **Next step for producer identification:** Hook SendMessageQueue trampoline (0xdb9f00) to capture sender thread/LR when targeting game thread's queue.
 
+
+### SendMessageQueue hook + full cause classification (this commit)
+
+**Hook on SendMessageQueue trampoline (0xdb9f00):**
+- Installed lazily on first wait_diag sleep (when `settings_wait_diag()` is true)
+- Verifies trampoline matches expected pattern before patching
+- Uses `mprotect` to make trampoline page writable, patches with `ldr x17, =hook_addr; br x17`
+- Hook captures: queue address, sender LR/LR2, sender thread ID, sender blocked state
+- Only records sends targeting game thread's queue (`g_game_thread_queue_addr`)
+- Restored on `kernel_reset()` (reboot)
+- No crash at startup (lazy init, pointer validation, wait_diag gated)
+
+**Cause classification for ALL hitches > 50ms (5 categories):**
+
+| Category | French | Sources |
+|----------|--------|---------|
+| `cette file` | cette file | frame_cause="queue_empty" OR wait_diag qempty=1 dominant |
+| `GPU` | GPU | frame_cause="gpu"/"shader"/"texture" |
+| `calcul` | calcul | frame_cause="render-cpu"/"game-cpu" |
+| `autre attente` | autre attente | frame_cause="file"/"wait-render"/"wait-game"/"game-blocked"/"cadence"/"sync_wait", OR wait_diag qempty=0, OR game_sleep < 50% period |
+| `inconnu` | inconnu | fallback |
+
+**Export format (`===== WAITDIAG v2 =====`):**
+- `[EXPORT_CONTROL] hitches_seen=X hitches_summarized=Y sends_captured=Z`
+- `[HITCH_SUMMARY]` per hitch: frame, period, game_sleep, qempty, queue_addr, sends, sender_tid, sender_lr, latency, sender_blocked, cause, frame_cause
+- `[CAUSE_TOTALS]` by category: count and total time
+- `[SENDER_TABLE]` by sender (tid+lr): sends, avg_interval, blocked_on
+
+**What the export CAN show:**
+- Which hitches are caused by game thread's queue being empty (producteur lent)
+- Which hitches are caused by GPU, render CPU, game CPU
+- Which hitches are caused by other waits (sync, file I/O, cadence)
+- Who sends to the game thread's queue (sender thread, LR, blocked state)
+- Send/receive latency, send intervals during hitches
+
+**What the export CANNOT show:**
+- Exact producer code path (only LR, not full call stack)
+- Why producer is slow (would need producer-side instrumentation)
+- GPU driver internals (would need GPU profiling)
+- Memory pressure / thermal throttling (separate metrics)
+

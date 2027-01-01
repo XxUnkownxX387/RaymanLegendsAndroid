@@ -146,7 +146,7 @@ void frame_diag_hitch(uint64_t frame, uint64_t period_ns, uint64_t game_ns, uint
         return;
     }
     // Dump wait diag data for hitches > 50 ms
-    if (period_ns > 50000000ull) kernel_wait_diag_dump(frame, period_ns);
+    if (period_ns > 50000000ull) kernel_wait_diag_dump(frame, period_ns, cause);
 
     double p_ms = (double)period_ns / 1e6;
     double game_ms = (double)game_ns / 1e6, render_ms = (double)render_ns / 1e6, gpu_ms = (double)gpu_ns / 1e6;

@@ -94,7 +94,7 @@ void kernel_game_last_block(char *buf, size_t size);
 // Note a completed block of the current thread when it is the main (game) thread.
 void kernel_game_block_note(int kind, uint64_t ns);
 // Dump buffered wait diag data (SleepThread/WaitSynchronization) for a hitch > 50 ms.
-void kernel_wait_diag_dump(uint64_t frame, uint64_t period_ns);
+void kernel_wait_diag_dump(uint64_t frame, uint64_t period_ns, const char *frame_cause);
 // Export structured waitdiag summary for the full session (called from Java export).
 void kernel_waitdiag_export_summary(char *out, size_t out_size);
 // File operation hooks (fs.c): caller is the thread inside the file operation.
