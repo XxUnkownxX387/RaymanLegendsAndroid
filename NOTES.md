@@ -948,3 +948,32 @@ Validation pointeurs guest avant chaque déréférencement :
 Export `qempty=%d` (signé) dans `[waitdiag] sleep[...]`.
 
 Test statique mis à jour (`test_wait_events_carry_thread_game_flag_and_frame`).
+
+### Export analysis: qempty confirms queue genuinely empty (commit b7d076a)
+
+**4 major hitch frames in WAITDIAG** (matching main log hitches > 50ms, cause=cadence wait[fence=0]):
+
+| Frame | Hitch | Sleeps | qempty=1 | qempty=0 | Sleep time |
+|-------|-------|--------|----------|----------|------------|
+| 20221 | 80.7ms | 57 | 57 | 0 | 62.0ms |
+| 20480 | 87.9ms | 61 | 60 | 1 | 66.1ms |
+| 23287 | 78.9ms | 60 | 60 | 0 | 65.4ms |
+| 23890 | 83.7ms | 58 | 57 | 1 | 63.1ms |
+| **Total** | **331ms** | **236** | **234** | **2** | **256ms** |
+
+**Interpretation**: 234/236 sleeps (99%) have `qempty=1` → the message queue at `x19+504` is **genuinely empty** when the game thread calls `ReceiveMessageQueue`. The producer is not delivering work fast enough.
+
+**Pipeline stall confirmed**: Hitch cause = "cadence wait[fence=0]" → render thread waits on fence for game thread, but game thread sleeps because queue is empty.
+
+**Producer identification**: The queue at `x19+504` is loaded in `0x85815c` (`ldr x0, [x19, #504]`). The producer must call `SendMessageQueue` on this same queue. Callers of `SendMessageQueue` (0xdb9f00) found at:
+- `0xcf2880`: general sender, uses queue at `[x19+8]` (different queue)
+- `0xd3da50`: uses global at `0x24da000+0x508` 
+- `0xd48030`: takes queue as argument
+
+None conclusively match the game thread's queue at `x19+504`. The producer is likely the render thread or job workers, but the exact code path is not identified in the current analysis.
+
+**Honest assessment**: No serious fix possible without identifying the producer. Replacing `SleepThread` with an event wait won't help (queue is genuinely empty). Shortening the 1ms sleep blindly violates the "corriger seulement la cause prouvée" rule.
+
+**Recommended next step**: Add targeted instrumentation on `SendMessageQueue` call sites to identify which thread/context produces to the game thread's queue (x19+504), then optimize that producer.
+
+**Current state**: Measurement `qempty` (-1/0/1) is in place and working. CI green.
