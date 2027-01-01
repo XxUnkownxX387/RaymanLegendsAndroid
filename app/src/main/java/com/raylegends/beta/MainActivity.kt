@@ -374,6 +374,7 @@ class MainActivity : Activity(), LauncherHost {
         val frameLines = mutableListOf<String>()
         val hitchLines = mutableListOf<String>()
         val paceLines = mutableListOf<String>()
+        val waitDiagLines = ArrayDeque<String>()
         var crashFound = false
         for (line in reader.lineSequence()) {
             if (!crashFound) {
@@ -397,6 +398,10 @@ class MainActivity : Activity(), LauncherHost {
             }
             if (tag.startsWith("[hitch]")) hitchLines.add(line)
             if (tag.startsWith("[pace]")) paceLines.add(line)
+            if (tag.startsWith("[waitdiag]")) {
+                waitDiagLines.addLast(line)
+                if (waitDiagLines.size > 6000) waitDiagLines.removeFirst()
+            }
         }
         val writer = FileWriter(dst)
         for (l in crashLines) writer.write(l + "\n")
@@ -415,6 +420,8 @@ class MainActivity : Activity(), LauncherHost {
         for (l in hitchLines) writer.write(l + "\n")
         writer.write("\n===== PACE =====\n")
         for (l in paceLines) writer.write(l + "\n")
+        writer.write("\n===== WAITDIAG =====\n")
+        for (l in waitDiagLines) writer.write(l + "\n")
         writer.write("\n===== JAVA EXCEPTIONS =====\n")
         for (e in javaExceptions) writer.write(e + "\n")
         writer.close()

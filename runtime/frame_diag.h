@@ -59,6 +59,11 @@ void frame_diag_wait(FrameDiagWait kind, uint64_t ns);
 void frame_diag_block(FrameDiagBlock kind, uint64_t ns);
 FrameDiagCounters frame_diag_take(void);
 
+// Frame number currently being built (stamped on wait diag events by kernel.c): set by vk_pace_frame
+// before the frame's work starts, read by any thread with a wait to record.
+void frame_diag_set_frame(uint64_t frame);
+uint64_t frame_diag_current_frame(void);
+
 // Records every presented frame for the periodic [frame] summary (game thread, once per frame).
 void frame_diag_frame(uint64_t frame, uint64_t period_ns, uint64_t game_ns, uint64_t render_ns,
                       uint64_t gpu_ns, uint64_t blocked_ns, uint64_t vsync_ns, int present_interval,

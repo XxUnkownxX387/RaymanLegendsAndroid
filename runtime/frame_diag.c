@@ -16,6 +16,15 @@
 
 static _Atomic uint64_t g_file_ns, g_shader_build_ns, g_shader_wait_ns;
 static _Atomic uint64_t g_texture_decode_ns, g_texture_upload_ns;
+static _Atomic uint64_t g_current_frame;
+
+void frame_diag_set_frame(uint64_t frame) {
+    atomic_store_explicit(&g_current_frame, frame, memory_order_relaxed);
+}
+
+uint64_t frame_diag_current_frame(void) {
+    return atomic_load_explicit(&g_current_frame, memory_order_relaxed);
+}
 static _Atomic uint32_t g_file_ops, g_shader_builds, g_shader_waits, g_texture_ops;
 static _Atomic uint64_t g_wait_ns[FRAME_DIAG_WAIT_COUNT];
 static _Atomic uint32_t g_wait_n[FRAME_DIAG_WAIT_COUNT];

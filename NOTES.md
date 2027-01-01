@@ -790,3 +790,93 @@ inventé dans ce commit. Instrumentation ajoutée pour trancher au prochain expo
 pour attribuer les blocs de 64–83 ms (ex. `grid` = attente de cadence, `host` = GPU/queue
 render, `sync`/`sleep` = attentes jeu), et `last block` des `[hitch] game wait`. Corriger
 ensuite la source dominante démontrée, en un commit séparé.
+
+### Diagnostic d'attente `[waitdiag]` : dump unique de 12:53:40 et analyse des 4 sites (2027-01-01)
+
+**Pourquoi 493 lignes `[waitdiag]` n'apparaissent qu'à 12:53:40** (export du 1er janv.,
+12:48:23→12:53:41, 5 548 lignes, ~142 hitches > 50 ms) :
+- `MainActivity.kt` `exportDiagnosticLogImpl()` ne garde que les **500 dernières lignes brutes**
+  avant le marqueur de crash (`before`, plafond 500) et n'avait aucune section dédiée à
+  `[waitdiag]`. Les sections `TWATCH`, `FS OPEN`, `MOVIE`, `AUDIO TAP`, `FRAME`, `HITCH`, `PACE`
+  étaient les seules à conserver leurs lignes sur tout le journal.
+- Côté noyau, chaque hitch > 50 ms appelle `kernel_wait_diag_dump()` puis **vide** les buffers
+  (256 événements `SleepThread` + 256 `WaitSynchronization` maximum, soit 513 lignes avec
+  l'en-tête). Les dumps des ~142 hitches précédents ont donc bien été émis dans le journal, mais
+  évincés du fichier d'export par la fenêtre de 500 lignes ; seul le dernier dump est resté.
+- Le dump survivant (timé 12:53:40.747→12:53:40.764, frame `18273`, période `85.5 ms`) est le seul
+  conservé : la fenêtre de 500 lignes coupe l'en-tête et `sleep[0..18]` (20 lignes), laissant
+  `sleep[19..255]` (237 lignes) et `sync[0..255]` (256 lignes) = **493 lignes** `[waitdiag]`.
+- Le dump couvre les événements accumulés depuis le vidage précédent (~12:53:34, soit ~6 s), pas
+  seulement les 85 ms du hitch : les compteurs de lignes ne sont pas une ventilation du blocage
+  de la frame.
+
+**Contenu mesuré du dump survivant** :
+- 237 `sleep[...]` : 105 × `lr=100a52d5c` (72 avec `lr2=100a97594`, 33 avec `lr2=100a97b5c`),
+  63 × `lr=1008581f8` (57 `lr2=100855df0`, 6 `lr2=100855e70`), 36 × `lr=100dac974`
+  (`lr2=100dac9dc`), 33 × `lr=100a1534c` (`lr2=100a0ce9c`).
+- 256 `sync[...]` : 160 × `lr=1040865a8` (`lr2=100da5f04`, 48 `signaled_by=118` etc.), 48 + 48 ×
+  `lr=10408666c` ; le dernier `sync[255]` a `waited=0.00ms signaled_by=0` (attente encore en cours).
+- Lignes `[hitch]` voisines : 12:53:34.712 `game wait 85.3 ms … last block core0 0.0 ms
+  (svc #11 lr=1008581f8)` ; 12:53:40.748 `game wait 82.4 ms … last block sleep 1.2 ms
+  (svc #11 lr=1008581f8)` ; 12:53:40.764 `frame=18273 period=85.5ms … blocked=74.6
+  blk[sleep=74.2(68) …]`. Ces lignes sont mesurées par `kernel_game_last_block` (qui ne note que
+  les blocs du thread jeu) : le thread jeu a donc bien exécuté des `SleepThread`, dont un de
+  1.2 ms au site `1008581f8` juste avant l'attente render de 82.4 ms. Cela **suggère** une boucle
+  de sleep 1 ms sur le thread jeu, mais ne prouve pas que les 68 sleeps (74.2 ms) de la frame
+  viennent tous de `1008581f8` plutôt que de `100a52d5c` (également 1 ms) : sans numéro de
+  thread/frame sur chaque événement, la répartition par thread reste supposée.
+
+**Analyse statique des 4 sites** (NSO courant build_id
+`f466da1d713533c2e75f8d19d31909b600000000000000000000000000000000`, segment texte
+décompressé ; `nn::os::SleepThread` = `0xdb8e50`, `YieldThread` = `0xdb8e40`) :
+- `0x1008581f8` (req 1 ms) : helper de fonction `0x85815c` ; appelle 8 × `YieldThread` puis attend
+  un objet/masque (`[x19+0x1f0]`, `0xa0cc68`) et dort 1 ms sinon ; rappelé depuis `0x855dbc`
+  (gestion de pool/file de slots, retours `0x855df0` et `0x855e70`, `lr2` observés). Le contexte
+  `last block` ci-dessus montre que ce site s'exécute au moins parfois sur le thread jeu.
+- `0x100a52d5c` (req 1 ms) : wrapper `0xa52d30(ms)` → `0xa52d68` → `SleepThread` ; appelé par
+  `0xa97590` (`lr2=0xa97594`, boucle d'attente avec timeout `0xa974f8`, flag `[obj+40]`, horloge
+  `0xa4853c`) et `0xa97b58` (`lr2=0xa97b5c`, boucle `0xa97b10` attendant `[obj+56]==0`, appel
+  virtuel `[vtable+16]`). Le code voisin référence la source
+  `ubiservices/core/tasks/threadEventPlatform.cpp` : boucle d'événements de tâches Ubiservices ;
+  thread (worker, service ou appelant synchrone) non prouvé.
+- `0x100dac974` (req 15 ms) : boucle de `0xdac648` tant que `[obj+0x4840]==0`, appelle le virtuel
+  vtable+40 (`has_work`), traite jusqu'à 256 entrées (`[obj+0x4840/0x4848/0x18480]`), sinon
+  `sleep_ms(15)` (`0x9e870c`). `0xdac648` est le slot +24 du vtable `0x195e770` ; `lr2=0xdac9dc`
+  correspond au retour de l'appel `blr` dans le wrapper `0xdac9a4` (flag `[x19+8]`, appels
+  vtable+16/+24/+32, effacement), lui-même appelé depuis `0x9e8688`. Boucle de service/polling
+  de jobs, thread non prouvé.
+- `0x100a1534c` (req 16 ms) : fonction `0xa152f4`, boucle jusqu'au flag `[x19+0x340]` ; verrouille
+  le mutex `[x19+0x320]`, appelle le callback global `0xcf109c`, déverrouille, `SleepThread(16 ms)` ;
+  appelée via le pointeur `[task+0x30]` depuis `0xa0cdf0` (`lr2=0xa0ce9c`). La chaîne voisine
+  `0xa15148` référence `SyncManagerDispatchThread` : thread dédié de dispatch SyncManager
+  (arrière-plan), a priori pas le thread jeu — non prouvé par la mesure actuelle.
+
+**Conclusion (mesuré vs supposé)** : aucune des 4 boucles n'est démontrée comme la cause dominante
+du blocage de 74–85 ms ; les données actuelles ne portent ni thread ni frame par événement. Aucun
+sleep n'est donc raccourci/supprimé à l'aveugle dans ce commit. Mesure ajoutée (opt-in, sans
+ralentir le jeu quand l'interrupteur est off) :
+- `frame_diag_set_frame()` / `frame_diag_current_frame()` (atome relâché) : `vk_pace_frame` pose le
+  numéro de la frame en cours de construction avant les rapports `[frame]`/`[hitch]`.
+- `WaitDiagSleepEvent` / `WaitDiagSyncEvent` portent `tid` (`KThread.id`), `frame` et `game`
+  (1 si `t_cur == g_game_thread`), journalisés `f=… t=… game=…` ; l'en-tête du dump donne
+  `game_tid=…`. La frame d'un `SleepThread` est capturée au **début** du sleep (avant `nanosleep`)
+  pour rester attribuée à la frame où il a commencé. `WaitSynchronization` reçoit un jeton
+  `(génération << 32 | slot)` : le résultat met à jour son propre slot sous verrou (plus de scan
+  en arrière qui pouvait attribuer le résultat au mauvais thread), et un dump survenu pendant
+  l'attente invalide le jeton par changement de génération. Le dump copie les buffers sous verrou,
+  les vide, publie la nouvelle génération puis journalise hors verrou. Toujours aucun log par
+  appel `SleepThread`/`WaitSynchronization`, toujours un dump uniquement pour les hitches > 50 ms,
+  réglage « Diagnostic d'attente » inchangé (off par défaut).
+- `MainActivity.kt` : section `===== WAITDIAG =====` dans l'export, bornée aux **6 000 dernières**
+  lignes `[waitdiag]` (plusieurs dumps complets au lieu de la seule fenêtre brute de 500 lignes).
+- Tests statiques ajoutés (`WaitDiagInstrumentationTests`) : frame exposée, champs `tid/frame/game`,
+  jeton/génération, absence de log par appel, bornage de l'export, réglage off par défaut.
+
+**Scénario de reproduction et export attendu** : activer « Diagnostic d'attente » dans les
+Réglages, relancer le jeu, jouer le même parcours (menu/accueil ~10 s, niveau 60 s en mouvement,
+zone chargée ~20 s, pause/sauvegarde), puis exporter `raylegends-export.txt`. Dans
+`===== WAITDIAG =====`, retenir les événements `f=<frame du hitch>` et `game=1` (`t=game_tid`),
+additionner `actual` des sleeps et `waited` des syncs, comparer à `[hitch]` `frame=…`, `blocked`,
+`blk[sleep=…]` et `last block`. Si le thread jeu passe l'essentiel de son blocage dans une boucle
+`SleepThread` identifiée (`lr/lr2` mesurés sur plusieurs hitches), corriger cette boucle dans un
+commit séparé ; sinon corriger la source dominante démontrée par `blk[...]`/`last block`.

@@ -762,6 +762,110 @@ class GameThreadActivityTests(unittest.TestCase):
         self.assertGreaterEqual(obj.count("kernel_game_block_note(FRAME_DIAG_BLOCK_GRID,"), 2)
 
 
+class WaitDiagInstrumentationTests(unittest.TestCase):
+    """Diagnostic d'attente : événements bornés en mémoire, thread/frame identifiés, dump > 50 ms."""
+
+    def test_frame_number_is_exposed_to_wait_events(self) -> None:
+        fh = read(REPO_ROOT / "runtime" / "frame_diag.h")
+        for token in (
+            "void frame_diag_set_frame(uint64_t frame);",
+            "uint64_t frame_diag_current_frame(void);",
+        ):
+            self.assertIn(token, fh)
+        fc = read(REPO_ROOT / "runtime" / "frame_diag.c")
+        for token in (
+            "static _Atomic uint64_t g_current_frame;",
+            "void frame_diag_set_frame(uint64_t frame) {",
+            "atomic_store_explicit(&g_current_frame, frame, memory_order_relaxed);",
+            "uint64_t frame_diag_current_frame(void) {",
+            "return atomic_load_explicit(&g_current_frame, memory_order_relaxed);",
+        ):
+            self.assertIn(token, fc)
+        ex = read(REPO_ROOT / "runtime" / "nvn" / "vulkan" / "exec.c")
+        self.assertIn("frame_diag_set_frame(diag_frame + 1);", ex)
+        self.assertLess(ex.index("frame_diag_set_frame(diag_frame + 1);"), ex.index("frame_diag_hitch(diag_frame,"))
+
+    def test_wait_events_carry_thread_game_flag_and_frame(self) -> None:
+        kc = read(REPO_ROOT / "runtime" / "kernel.c")
+        for token in (
+            "uint64_t tid;  // KThread.id",
+            "uint64_t frame;",
+            "uint32_t game;  // 1 when the main (game) thread",
+            "static WaitDiagContext wait_diag_context(void) {",
+            "c.tid = t_cur->id;",
+            "c.game = t_cur == g_game_thread;",
+            "c.frame = frame_diag_current_frame();",
+            "e->tid = ctx->tid;",
+            "e->frame = ctx->frame;",
+            "e->game = ctx->game;",
+            '"[waitdiag] frame=%llu period=%.1fms: buffered sleep=%u sync=%u game_tid=%llu\\n"',
+            '"[waitdiag]   sleep[%u] f=%llu t=%llu game=%u req=%.2fms actual=%.2fms lr=%llx lr2=%llx\\n"',
+            '"[waitdiag]   sync[%u] f=%llu t=%llu game=%u handles=[%s] timeout=%.2fms '
+            'lr=%llx lr2=%llx waited=%.2fms signaled_by=%x\\n"',
+        ):
+            self.assertIn(token, kc)
+        # The sleep start frame is captured before nanosleep (a sleep spanning a frame boundary stays attributed).
+        sleep_case = kc[kc.index("case 0x0B: {  // SleepThread"):kc.index("case 0x0C: {  // GetThreadPriority")]
+        self.assertIn("bool wait_diag_on = settings_wait_diag && settings_wait_diag();", sleep_case)
+        self.assertIn("if (wait_diag_on) wait_diag_ctx = wait_diag_context();", sleep_case)
+        self.assertLess(sleep_case.index("wait_diag_ctx = wait_diag_context();"), sleep_case.index("nanosleep(&ts, NULL);"))
+        self.assertIn("if (wait_diag_on) wait_diag_record_sleep(ns, actual, lr, lr2, &wait_diag_ctx);", sleep_case)
+        # No log line per SleepThread call.
+        self.assertNotIn("LOG(\"[sleep]", sleep_case)
+        self.assertNotIn("LOG(\"[waitdiag]", sleep_case)
+
+    def test_sync_result_updates_its_own_thread_event_across_dumps(self) -> None:
+        kc = read(REPO_ROOT / "runtime" / "kernel.c")
+        for token in (
+            "static uint32_t wait_diag_gen = 1;",
+            "static uint64_t wait_diag_record_sync(const uint32_t *handles, int count, int64_t timeout_ns, uint64_t lr,",
+            "token = ((uint64_t)wait_diag_gen << 32) | idx;",
+            "uint64_t wait_diag_token = wait_diag_record_sync(hs, count, timeout, lr, lr2);",
+            "static void wait_diag_note_sync_result(uint64_t token, uint32_t signaled_handle, uint64_t wait_ns) {",
+            "if (gen == wait_diag_gen && idx < wait_diag_sync_count) {",
+            "wait_diag_note_sync_result(wait_diag_token, r == R_OK ? hs[*index] : 0, wait_ns);",
+        ):
+            self.assertIn(token, kc)
+        # The old backward scan could attach a result to another thread's event.
+        self.assertNotIn("for (int i = wait_diag_sync_count - 1; i >= 0; i--)", kc)
+        # The dump snapshots under the lock and clears the in-flight generation.
+        dump = kc[kc.index("void kernel_wait_diag_dump"):kc.index("// ------------------------------------------------------------------ wait synchronization")]
+        for token in (
+            "if (period_ns <= 50000000ull) return;",
+            "pthread_mutex_lock(&wait_diag_lock);",
+            "memcpy(wait_diag_sleep_snap, wait_diag_sleep, sleep_n * sizeof wait_diag_sleep[0]);",
+            "memcpy(wait_diag_sync_snap, wait_diag_sync, sync_n * sizeof wait_diag_sync[0]);",
+            "wait_diag_sleep_count = 0;",
+            "wait_diag_sync_count = 0;",
+            "if (++wait_diag_gen == 0) wait_diag_gen = 1;",
+            "pthread_mutex_unlock(&wait_diag_lock);",
+        ):
+            self.assertIn(token, dump)
+        # No log call for WaitSynchronization per call; the debug env-only line stays gated.
+        sync = kc[kc.index("static uint32_t svc_wait_synchronization"):kc.index("// ------------------------------------------------------------------ debug output")]
+        self.assertNotIn("LOG(\"[waitdiag]", sync)
+
+    def test_export_keeps_bounded_waitdiag_section(self) -> None:
+        main = read(REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "raylegends" / "beta" / "MainActivity.kt")
+        for token in (
+            "val waitDiagLines = ArrayDeque<String>()",
+            'if (tag.startsWith("[waitdiag]")) {',
+            "waitDiagLines.addLast(line)",
+            "if (waitDiagLines.size > 6000) waitDiagLines.removeFirst()",
+            'writer.write("\\n===== WAITDIAG =====\\n")',
+            "for (l in waitDiagLines) writer.write(l + \"\\n\")",
+        ):
+            self.assertIn(token, main)
+
+    def test_wait_diag_setting_is_off_by_default_and_known(self) -> None:
+        sc = read(REPO_ROOT / "runtime" / "settings.c")
+        self.assertIn(".wait_diag = false,", sc)
+        self.assertIn('else if (!strcmp(key, "wait_diag")) g_settings.wait_diag = atoi(val) != 0;', sc)
+        self.assertIn("bool settings_wait_diag(void) { return g_settings.wait_diag; }", sc)
+        kt = read(REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "raylegends" / "beta" / "ui" / "GameSettingsSection.kt")
+        self.assertIn('GSetting("wait_diag", "Diagnostic d\'attente"', kt)
+
+
 class AudioCaptureStartTests(unittest.TestCase):
     """Point 2 : les captures commencent au premier échantillon non nul."""
 

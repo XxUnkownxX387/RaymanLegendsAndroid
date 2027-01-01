@@ -620,6 +620,7 @@ void vk_pace_frame(void) {
     FrameDiagCounters diag_c = frame_diag_take();
     static uint64_t diag_frame_no;
     uint64_t diag_frame = diag_frame_no++;
+    frame_diag_set_frame(diag_frame + 1);  // work after this pace call is reported as the next frame
 #ifdef __ANDROID__
     uint64_t diag_gpu_ns = 0, diag_render_ns = 0;
     int diag_interval = 1;
