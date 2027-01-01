@@ -28,6 +28,7 @@
 #include <sys/ucontext.h>
 #include <time.h>
 #include <unistd.h>
+#include "kernel.h"
 #include <unwind.h>
 
 // bionic n'expose posix_spawn* qu'à partir de l'API 28 (minSdk 28) : <spawn.h> n'énumère
