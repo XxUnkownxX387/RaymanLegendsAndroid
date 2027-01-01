@@ -924,3 +924,27 @@ if (wait_diag_on) {
 - `lr != 0x1008581f8` → rien n'est lu (autres sites de sleep non affectés)
 - Pointeurs validés avant chaque déréférencement
 - Test statique mis à jour (`test_wait_events_carry_thread_game_flag_and_frame`)
+
+### Fix : qempty signé (-1/0/1) et lecture validée (commit 37b57bc → this commit)
+
+Le champ `game_queue_empty` passe de `uint32_t` à `int32_t` avec sémantique claire :
+- `-1` = inconnu (non mesuré : `wait_diag` off, mauvais LR, thread non-jeu, ou pointeur invalide)
+- `0` = file **réellement lue non-vide** (travail disponible mais non traité)
+- `1` = file **réellement lue vide** (pointeur null ou tête nulle)
+
+Logique dans `case 0x0B` (SleepThread) pour `lr=0x1008581f8` (site confirmé par désassemblage) :
+```
+0x85815c: ldr x0, [x19, #504]   ; charge la file depuis x19+504
+0x8581a0: bl 0xa0cc68           ; nn::os::ReceiveMessageQueue(x0)
+```
+
+Validation pointeurs guest avant chaque déréférencement :
+1. `game_ctx` (x19) dans `[GUEST_LO, GUEST_HI)`
+2. `queue_ptr_addr = game_ctx + 504` dans range
+3. `queue_ptr = *queue_ptr_addr` : si 0 → empty (1) ; sinon si dans `[GUEST_LO, GUEST_HI)` → lit `*queue_ptr` : 0=empty(1), ≠0=non-empty(0) ; sinon → unknown(-1)
+
+`wait_diag` désactivé ou site non ciblé → `game_queue_empty` reste -1 (coût nul, pas de lecture).
+
+Export `qempty=%d` (signé) dans `[waitdiag] sleep[...]`.
+
+Test statique mis à jour (`test_wait_events_carry_thread_game_flag_and_frame`).
