@@ -1923,6 +1923,12 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             sched_yield();
             break;
         }
+        // Log SleepThread calls with duration and caller LR to identify busy-wait loops (see export analysis).
+        static int sleep_log = -1;
+        if (sleep_log < 0) sleep_log = getenv("LARECOMP_LOG_SLEEP") != NULL;
+        if (sleep_log && t_cur) {
+            LOG("[sleep] t%llu req=%lld ms lr=%llx\n", (unsigned long long)t_cur->id, (long long)(ns / 1000000), (unsigned long long)t_cur->cpu.x[30]);
+        }
         if (t_cur) t_cur->wait_since = plat_now_ns();  // the thread is sleeping
         uint64_t slept = 0;
         for (uint64_t end = plat_now_ns() + (uint64_t)ns, now; !g_rt_unwind && (now = plat_now_ns()) < end;) {
@@ -2026,6 +2032,15 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         x[0] = R_OK;
         break;
     case 0x18: {  // WaitSynchronization(_, handles, count, timeout)
+        // Log WaitSynchronization calls to identify what the game thread waits on.
+        static int sync_log = -1;
+        if (sync_log < 0) sync_log = getenv("LARECOMP_LOG_SYNC") != NULL;
+        if (sync_log && t_cur) {
+            uint32_t *hs = (uint32_t *)(uintptr_t)x[1];
+            LOG("[sync] t%llu cnt=%d timeout=%lld handles=%x,%x,%x,%x lr=%llx\n",
+                (unsigned long long)t_cur->id, (int)x[2], (long long)x[3],
+                hs[0], hs[1], hs[2], hs[3], (unsigned long long)t_cur->cpu.x[30]);
+        }
         int32_t idx = -1;
         x[0] = svc_wait_synchronization(x[1], (int32_t)x[2], (int64_t)x[3], &idx);
         x[1] = (uint32_t)idx;
