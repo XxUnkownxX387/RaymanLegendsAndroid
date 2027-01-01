@@ -30,6 +30,10 @@
 pthread_mutex_t g_klock = PTHREAD_MUTEX_INITIALIZER;
 static __thread KThread *t_cur;
 
+// Weak functions from settings.c (absent in tests).
+extern __attribute__((weak)) bool settings_core_turns(void);
+extern __attribute__((weak)) bool settings_wait_diag(void);
+
 // The main (game) thread: what it is currently doing (kernel_game_activity).
 static KThread *g_game_thread;
 
@@ -377,7 +381,6 @@ static pthread_once_t c0_once = PTHREAD_ONCE_INIT;
 static void core0_init(void) {
     c0_on = !getenv("LARECOMP_NO_CORE0");
     const char *cl = getenv("LARECOMP_CORE_LOCKS");
-    extern __attribute__((weak)) bool settings_core_turns(void);  // (settings.c; absent in the tests)
     if (cl && *cl) core_locks = (unsigned)strtoul(cl, NULL, 0) & 0xF;
     else if (settings_core_turns && settings_core_turns()) core_locks = 7;  // (Settings > Switch-style core turns)
     if (!c0_on) core_locks = 0;
@@ -1612,17 +1615,125 @@ static uint32_t svc_signal_to_address(uint64_t addr, uint32_t type, int32_t valu
     return r;
 }
 
+// ------------------------------------------------------------------ wait diag buffering (for hitches > 50 ms)
+
+#define WAIT_DIAG_MAX_EVENTS 256
+#define WAIT_DIAG_MAX_HANDLES 8
+
+typedef struct {
+    uint64_t req_ns;
+    uint64_t actual_ns;
+    uint64_t lr;
+    uint64_t lr2;  // caller's caller
+} WaitDiagSleepEvent;
+
+typedef struct {
+    uint32_t handles[WAIT_DIAG_MAX_HANDLES];
+    int count;
+    int64_t timeout_ns;
+    uint64_t lr;
+    uint64_t lr2;
+    uint64_t wait_ns;
+    uint32_t signaled_by;  // handle that signaled
+} WaitDiagSyncEvent;
+
+static WaitDiagSleepEvent wait_diag_sleep[WAIT_DIAG_MAX_EVENTS];
+static uint32_t wait_diag_sleep_count = 0;
+static WaitDiagSyncEvent wait_diag_sync[WAIT_DIAG_MAX_EVENTS];
+static uint32_t wait_diag_sync_count = 0;
+
+static void wait_diag_record_sleep(uint64_t req_ns, uint64_t actual_ns, uint64_t lr, uint64_t lr2) {
+    if (!settings_wait_diag || !settings_wait_diag()) return;
+    if (wait_diag_sleep_count < WAIT_DIAG_MAX_EVENTS) {
+        wait_diag_sleep[wait_diag_sleep_count++] = (WaitDiagSleepEvent){req_ns, actual_ns, lr, lr2};
+    }
+}
+
+static void wait_diag_record_sync(uint32_t *handles, int count, int64_t timeout_ns, uint64_t lr, uint64_t lr2) {
+    if (!settings_wait_diag || !settings_wait_diag()) return;
+    if (wait_diag_sync_count < WAIT_DIAG_MAX_EVENTS) {
+        WaitDiagSyncEvent *e = &wait_diag_sync[wait_diag_sync_count++];
+        e->count = count < WAIT_DIAG_MAX_HANDLES ? count : WAIT_DIAG_MAX_HANDLES;
+        for (int i = 0; i < e->count; i++) e->handles[i] = handles[i];
+        e->timeout_ns = timeout_ns;
+        e->lr = lr;
+        e->lr2 = lr2;
+        e->wait_ns = 0;
+        e->signaled_by = 0;
+    }
+}
+
+static void wait_diag_note_sync_result(uint32_t signaled_handle, uint64_t wait_ns) {
+    if (!settings_wait_diag || !settings_wait_diag()) return;
+    // Find the most recent sync event for this thread and fill in the result
+    for (int i = wait_diag_sync_count - 1; i >= 0; i--) {
+        if (wait_diag_sync[i].wait_ns == 0) {
+            wait_diag_sync[i].wait_ns = wait_ns;
+            wait_diag_sync[i].signaled_by = signaled_handle;
+            break;
+        }
+    }
+}
+
+// Called by frame_diag_hitch when period > 50 ms: dumps buffered wait diag data to the log.
+void kernel_wait_diag_dump(uint64_t frame, uint64_t period_ns) {
+    if (!settings_wait_diag || !settings_wait_diag()) return;
+    if (period_ns <= 50000000ull) return;  // only for hitches > 50 ms
+    if (wait_diag_sleep_count == 0 && wait_diag_sync_count == 0) return;
+
+    LOG("[waitdiag] frame=%llu period=%.1fms: buffered sleep=%u sync=%u\n",
+        (unsigned long long)frame, (double)period_ns / 1e6, wait_diag_sleep_count, wait_diag_sync_count);
+
+    // Dump sleep events
+    for (uint32_t i = 0; i < wait_diag_sleep_count; i++) {
+        WaitDiagSleepEvent *e = &wait_diag_sleep[i];
+        LOG("[waitdiag]   sleep[%u] req=%.2fms actual=%.2fms lr=%llx lr2=%llx\n",
+            i, (double)e->req_ns / 1e6, (double)e->actual_ns / 1e6,
+            (unsigned long long)e->lr, (unsigned long long)e->lr2);
+    }
+
+    // Dump sync events
+    for (uint32_t i = 0; i < wait_diag_sync_count; i++) {
+        WaitDiagSyncEvent *e = &wait_diag_sync[i];
+        char handles_str[128] = "";
+        for (int j = 0; j < e->count; j++) {
+            char buf[16];
+            snprintf(buf, sizeof buf, "%s%x", j ? "," : "", e->handles[j]);
+            strncat(handles_str, buf, sizeof handles_str - strlen(handles_str) - 1);
+        }
+        LOG("[waitdiag]   sync[%u] handles=[%s] timeout=%.2fms lr=%llx lr2=%llx waited=%.2fms signaled_by=%x\n",
+            i, handles_str, (double)e->timeout_ns / 1e6,
+            (unsigned long long)e->lr, (unsigned long long)e->lr2,
+            (double)e->wait_ns / 1e6, e->signaled_by);
+    }
+
+    // Clear buffers
+    wait_diag_sleep_count = 0;
+    wait_diag_sync_count = 0;
+}
+
 // ------------------------------------------------------------------ wait synchronization
 
 static uint32_t svc_wait_synchronization(uint64_t handles_ptr, int32_t count, int64_t timeout, int32_t *index) {
     static int dbg_sync = -1;
     if (dbg_sync < 0) dbg_sync = getenv("LARECOMP_DBG_SYNC") != NULL;
+    uint64_t lr = t_cur ? t_cur->cpu.x[30] : 0;
+    uint64_t lr2 = 0;
+    if (t_cur) {
+        uint64_t fp = t_cur->cpu.x[29];
+        if (fp >= GUEST_LO && fp + 16 <= GUEST_HI && !(fp & 7)) {
+            lr2 = *(const uint64_t *)(uintptr_t)(fp + 8);
+        }
+    }
+    uint32_t *hs = (uint32_t *)(uintptr_t)handles_ptr;
+    wait_diag_record_sync(hs, count, timeout, lr, lr2);
+    uint64_t sync_start = plat_now_ns();
+
     if (dbg_sync && count == 0) LOG("[syncdbg] t%llu/%x WaitSynchronization count=0 timeout=%lld enter lr=%llx\n", (unsigned long long)(t_cur ? t_cur->id : 0), t_cur ? t_cur->handle : 0, (long long)timeout, (unsigned long long)(t_cur ? t_cur->cpu.x[30] : 0));
     pthread_mutex_lock(&g_klock);
     struct timespec ts;
     if (timeout > 0) deadline(&ts, timeout);
     KThread *t = t_cur;
-    uint32_t *hs = (uint32_t *)(uintptr_t)handles_ptr;
     uint32_t r;
     if (ENV("LARECOMP_VSYNC_BT")) {  // (debug) who waits for the display's vsync event: the game's frame loop
         extern uint32_t vi_vsync_handle(void);
@@ -1654,6 +1765,10 @@ static uint32_t svc_wait_synchronization(uint64_t handles_ptr, int32_t count, in
         if (!ok) { r = R_TIMEOUT; goto out; }
     }
 out:
+    {
+        uint64_t wait_ns = plat_now_ns() - sync_start;
+        wait_diag_note_sync_result(r == R_OK ? hs[*index] : 0, wait_ns);
+    }
     if (dbg_sync && (count == 0 || r != R_OK)) LOG("[syncdbg] t%llu/%x WaitSynchronization count=%d -> %x cancel=%d lr=%llx\n", (unsigned long long)(t_cur ? t_cur->id : 0), t_cur ? t_cur->handle : 0, count, r, t_cur ? t_cur->cancel : 0, (unsigned long long)(t_cur ? t_cur->cpu.x[30] : 0));
     pthread_mutex_unlock(&g_klock);
     return r;
@@ -1923,15 +2038,18 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             sched_yield();
             break;
         }
-        // Log SleepThread calls with duration and caller LR to identify busy-wait loops (see export analysis).
-        static int sleep_log = -1;
-        if (sleep_log < 0) sleep_log = getenv("LARECOMP_LOG_SLEEP") != NULL;
-        if (sleep_log && t_cur) {
-            LOG("[sleep] t%llu req=%lld ms lr=%llx\n", (unsigned long long)t_cur->id, (long long)(ns / 1000000), (unsigned long long)t_cur->cpu.x[30]);
+        uint64_t lr = t_cur ? t_cur->cpu.x[30] : 0;
+        uint64_t lr2 = 0;
+        if (t_cur) {
+            uint64_t fp = t_cur->cpu.x[29];
+            if (fp >= GUEST_LO && fp + 16 <= GUEST_HI && !(fp & 7)) {
+                lr2 = *(const uint64_t *)(uintptr_t)(fp + 8);
+            }
         }
         if (t_cur) t_cur->wait_since = plat_now_ns();  // the thread is sleeping
+        uint64_t start = plat_now_ns();
         uint64_t slept = 0;
-        for (uint64_t end = plat_now_ns() + (uint64_t)ns, now; !g_rt_unwind && (now = plat_now_ns()) < end;) {
+        for (uint64_t end = start + (uint64_t)ns, now; !g_rt_unwind && (now = plat_now_ns()) < end;) {
             uint64_t d = end - now < 50000000 ? end - now : 50000000;
             struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)};
             nanosleep(&ts, NULL);
@@ -1940,6 +2058,8 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             frame_diag_block(FRAME_DIAG_BLOCK_SLEEP, dt);
             slept += dt;
         }
+        uint64_t actual = plat_now_ns() - start;
+        wait_diag_record_sleep(ns, actual, lr, lr2);
         if (slept) game_block_note(FRAME_DIAG_BLOCK_SLEEP, slept);
         if (t_cur) t_cur->wait_since = 0;
         break;

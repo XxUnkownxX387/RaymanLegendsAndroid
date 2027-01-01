@@ -24,10 +24,15 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_AUDIO_EXPORT, false)
         set(value) = prefs.edit().putBoolean(KEY_AUDIO_EXPORT, value).apply()
 
+    var waitDiag: Boolean
+        get() = prefs.getBoolean(KEY_WAIT_DIAG, false)
+        set(value) = prefs.edit().putBoolean(KEY_WAIT_DIAG, value).apply()
+
     private companion object {
         const val PREFS_NAME = "rl_ui_settings"
         const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
         const val KEY_ANIMATIONS = "interface_animations"
         const val KEY_AUDIO_EXPORT = "audio_export"
+        const val KEY_WAIT_DIAG = "wait_diag"
     }
 }
