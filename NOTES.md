@@ -1167,6 +1167,21 @@ Replaces raw `[waitdiag] sleep[]`/`sync[]` dumps with structured analysis answer
 
 ---
 
+### Experimental game sleep shortening (`game_sleep_50us`, off by default)
+
+- Independent Android setting `game_sleep_50us` (default `false`): only the game thread's
+  `SleepThread` at `LR = MAIN_BASE + 0x8581f8` uses a 50 µs (`50000 ns`) effective duration via
+  the existing single `nanosleep` slice.  Same core 0 release/acquire in `rt_svc`, no futex,
+  no condvar, no polling loop; the game rechecks its own queue.
+- Shorter duration only changes the sleep deadline; the original 50 ms slice cap and
+  `wait_diag` mechanics are untouched.  `wait_diag` off stays hook-free/cost-free.
+- WAITDIAG v2 export always includes `[SLEEP_SHORT] shortened=<n> total_real_ms=<ms>
+  max_ms=<ms>` (also when `wait_diag` is off, via a minimal v2 text), and the persisted
+  `waitdiag-v2.txt`/Java fallback preserves that line.  Counters reset in `kernel_reset`.
+- Tests: `tests/game_sleep_sim.c` simulates the SleepThread loop with up to 2 ms scheduler
+  oversleep and checks each shortened call lasts at most a few ms (one slice), plus the target
+  decision and export counters.
+
 ### JobThreads measurement (WAITDIAG v2, active only with wait_diag)
 
 - `rt_dispatch` (runtime/dispatch.c) intercepts the job execute indirect calls when

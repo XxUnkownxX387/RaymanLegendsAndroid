@@ -65,6 +65,7 @@ class GameSettingsIniParityTests(unittest.TestCase):
             "scaling_filter", "antialias", "color_saturation", "color_contrast", "color_brightness",
             # Système
             "sync_lag", "native_code", "pipe_prewarm", "core_turns", "shader_int32", "low_ram",
+            "wait_diag", "game_sleep_50us",
             # Audio
             "volume", "music_volume", "effects_volume", "reverb", "movie_audio",
             # Contrôles

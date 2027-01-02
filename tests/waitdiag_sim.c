@@ -82,6 +82,8 @@ static void test_no_sends_export(void) {
         check(strstr(out, "cette_file=1/60.0ms") != NULL, "cause total count/time");
         check(strstr(out, "total=1/60.0ms") != NULL, "total count/time");
         check(strstr(out, "[SENDER_TABLE] senders=0 sends_to_game_queue=0") != NULL, "empty sender table");
+        check(strstr(out, "[SLEEP_SHORT] shortened=0 total_real_ms=0.000 max_ms=0.000") != NULL,
+              "sleep-short counters present in v2 export");
         free(out);
     }
     waitdiag_session_free(&s);

@@ -101,6 +101,7 @@ Settings g_settings = {
     .core_turns = false,        // (an experiment for #401: kernel.c core0_init)
     .sync_lag = true,           // (a few more fps; the CPU's reads of GPU results a frame old: nvn/objects.c nvnSyncWait)
     .wait_diag = false,         // (buffer SleepThread/WaitSynchronization data for hitches > 50 ms)
+    .game_sleep_50us = false,   // (experiment: game SleepThread at 0x8581f8 1 ms -> 50 us)
     .out_lines = OUT_AUTO,      // (POCO F7 Ultra, 3200x1440, 1.8.2's Great Plateau: GPU 22.8 ms a frame at the screen's,
                                 // 18.6 at 1080 lines with a larger scene - the final image's passes over 2.2x the pixels)
     .scale_filter = SCALE_FILTER_BILINEAR,  // (the present's bilinear sampling, as it always was)
@@ -268,6 +269,7 @@ void settings_reset_defaults(void) {
     g_settings.pipe_prewarm = d->pipe_prewarm;
     g_settings.core_turns = d->core_turns;
     g_settings.files_in_place = d->files_in_place;
+    g_settings.game_sleep_50us = d->game_sleep_50us;
 #endif
     pthread_mutex_unlock(&g_settings_lock);
 }
@@ -333,6 +335,7 @@ void settings_load(void) {
         else if (!strcmp(key, "shader_int32")) g_settings.shader_int32 = atoi(val) != 0;
         else if (!strcmp(key, "sync_lag")) g_settings.sync_lag = atoi(val) != 0;
         else if (!strcmp(key, "wait_diag")) g_settings.wait_diag = atoi(val) != 0;
+        else if (!strcmp(key, "game_sleep_50us")) g_settings.game_sleep_50us = atoi(val) != 0;
         else if (!strcmp(key, "native_code")) g_settings.native_code = atoi(val) != 0;
         else if (!strcmp(key, "pipe_prewarm")) g_settings.pipe_prewarm = atoi(val) != 0;
         else if (!strcmp(key, "core_turns")) g_settings.core_turns = atoi(val) != 0;
@@ -515,6 +518,7 @@ static void settings_save_locked(void) {
             g_settings.sync_lag, g_settings.wait_diag, g_settings.native_code, g_settings.files_in_place);
     fprintf(f, "pipe_prewarm = %d\n", g_settings.pipe_prewarm ? 1 : 0);
     fprintf(f, "core_turns = %d\n", g_settings.core_turns ? 1 : 0);
+    fprintf(f, "game_sleep_50us = %d\n", g_settings.game_sleep_50us ? 1 : 0);
     static const char *const tri[] = {"auto", "0", "1"};  // (-1 / 0 / 1)
 #define TRI(v) tri[(v) < 0 ? 0 : (v) ? 2 : 1]
     fprintf(f, "gpu_heap = %s\ninplace_reads = %s\nturnip_lrz = %s\nlog_file = %d\ngpu_model = %s\n", TRI(g_settings.gpu_heap),
@@ -625,4 +629,5 @@ void settings_set_pad_gyro_axes(int val) {
 // Settings > "Switch-style core turns" (kernel.c core0_init reads it when the game's threads first take turns)
 bool settings_core_turns(void) { return g_settings.core_turns; }
 bool settings_wait_diag(void) { return g_settings.wait_diag; }
+bool settings_game_sleep_50us(void) { return g_settings.game_sleep_50us; }
 #endif

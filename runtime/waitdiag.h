@@ -182,6 +182,11 @@ typedef struct {
     uint64_t sends_to_game_queue;
     uint64_t receives_captured;
     uint64_t jobs_captured;
+    // Experimental game-sleep shortening (independent of wait_diag): calls shortened at the
+    // target LR, their total real wall duration and the longest single call.
+    uint64_t sleep_short_count;
+    uint64_t sleep_short_total_ns;
+    uint64_t sleep_short_max_ns;
 } WaitDiagSession;
 
 // Single classification used by the hitch summary, cause totals and logs.
@@ -391,6 +396,29 @@ static inline void waitdiag_text_appendf(WaitDiagText *t, const char *fmt, ...) 
     t->len += (size_t)need;
 }
 
+static inline void waitdiag_text_append_sleep_short(WaitDiagText *t, uint64_t count,
+                                                    uint64_t total_ns, uint64_t max_ns) {
+    waitdiag_text_appendf(t,
+        "[SLEEP_SHORT] shortened=%llu total_real_ms=%.3f max_ms=%.3f\n",
+        (unsigned long long)count, (double)total_ns / 1e6, (double)max_ns / 1e6);
+}
+
+// Minimal WAITDIAG v2 text when only the game-sleep-shortening counters exist (wait_diag off).
+static inline char *waitdiag_sleep_short_export(uint64_t count, uint64_t total_ns, uint64_t max_ns) {
+    WaitDiagText t = {0};
+    waitdiag_text_appendf(&t, "===== WAITDIAG v2 =====\n");
+    waitdiag_text_append_sleep_short(&t, count, total_ns, max_ns);
+    if (t.oom) {
+        free(t.buf);
+        return NULL;
+    }
+    if (!t.buf) {
+        t.buf = (char *)malloc(1);
+        if (t.buf) t.buf[0] = '\0';
+    }
+    return t.buf;
+}
+
 // Builds the complete WAITDIAG v2 export in a malloc'd NUL-terminated buffer.  Returns NULL on OOM.
 static inline char *waitdiag_session_export(const WaitDiagSession *s) {
     WaitDiagText t = {0};
@@ -402,6 +430,8 @@ static inline char *waitdiag_session_export(const WaitDiagSession *s) {
         (unsigned long long)s->sends_captured,
         (unsigned long long)s->sends_to_game_queue,
         (unsigned long long)s->receives_captured);
+    waitdiag_text_append_sleep_short(&t, s->sleep_short_count, s->sleep_short_total_ns,
+                                     s->sleep_short_max_ns);
     waitdiag_text_appendf(&t,
         "[EXPORT_LEGEND] mesuré: frame/period/game_sleep/qempty(0|1)/queue/sends/sender_tid/lr/"
         "latency(latency_known=1)/sender_blocked_*(kind!=none); inconnu: qempty=-1, latency_known=0, "

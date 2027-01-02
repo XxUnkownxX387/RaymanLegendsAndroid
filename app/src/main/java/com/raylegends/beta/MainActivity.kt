@@ -440,12 +440,21 @@ class MainActivity : Activity(), LauncherHost {
         for (l in waitDiagLines) writer.write(l + "\n")
         writer.write("\n===== WAITDIAG v2 =====\n")
         val waitDiagV2 = try { nativeWaitDiagExport() } catch (e: UnsatisfiedLinkError) { "wait_diag not available" }
-        // Fallback: if native export says disabled/no session, try reading persisted waitdiag-v2.txt
+        // Fallback: if native export says disabled/no session, or only carries the independent
+        // game-sleep-shortening line, try reading persisted waitdiag-v2.txt and keep that line.
+        val nativeOnlySleepShort = waitDiagV2.startsWith("===== WAITDIAG v2 =====") &&
+            !waitDiagV2.contains("[HITCH_SUMMARY]") && !waitDiagV2.contains("[SENDER_TABLE]")
         var finalWaitDiagV2 = waitDiagV2
-        if (waitDiagV2.startsWith("wait_diag disabled") || waitDiagV2 == "wait_diag not available") {
+        if (waitDiagV2.startsWith("wait_diag disabled") || waitDiagV2 == "wait_diag not available" || nativeOnlySleepShort) {
             val persisted = readPersistedWaitDiagV2()
             if (persisted != null) {
-                finalWaitDiagV2 = persisted
+                val sleepShortLine = waitDiagV2.lineSequence().firstOrNull { it.startsWith("[SLEEP_SHORT]") }
+                finalWaitDiagV2 = if (sleepShortLine == null) {
+                    persisted
+                } else {
+                    val kept = persisted.lineSequence().filterNot { it.startsWith("[SLEEP_SHORT]") }.toList()
+                    (kept + sleepShortLine).joinToString("\n") + "\n"
+                }
             }
         }
         writer.write(finalWaitDiagV2 + "\n")

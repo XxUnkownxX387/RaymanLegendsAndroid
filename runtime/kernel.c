@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include "frame_diag.h"
+#include "game_sleep.h"
 #include "hle.h"
 #include "kernel.h"
 #include "waitdiag.h"
@@ -35,9 +36,22 @@ static __thread KThread *t_cur;
 // Weak functions from settings.c (absent in tests).
 extern __attribute__((weak)) bool settings_core_turns(void);
 extern __attribute__((weak)) bool settings_wait_diag(void);
+extern __attribute__((weak)) bool settings_game_sleep_50us(void);
 
 // The main (game) thread: what it is currently doing (kernel_game_activity).
 static KThread *g_game_thread;
+
+// Game-sleep shortening experiment counters (exported in WAITDIAG v2 even with wait_diag off).
+static uint64_t g_game_sleep_short_count, g_game_sleep_short_total_ns, g_game_sleep_short_max_ns;
+
+static void game_sleep_note_shortened(uint64_t actual_ns) {
+    __atomic_fetch_add(&g_game_sleep_short_count, 1ull, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_game_sleep_short_total_ns, actual_ns, __ATOMIC_RELAXED);
+    uint64_t prev = __atomic_load_n(&g_game_sleep_short_max_ns, __ATOMIC_RELAXED);
+    while (actual_ns > prev &&
+           !__atomic_compare_exchange_n(&g_game_sleep_short_max_ns, &prev, actual_ns, true,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+}
 
 // The main (game) thread's last completed block: reason, duration, svc and lr. Written by the
 // game thread when a block ends, read by the render thread when it waits for the game
@@ -2171,6 +2185,12 @@ static char *wait_diag_dup(const char *s) {
     return p;
 }
 
+static void waitdiag_fill_sleep_short(WaitDiagSession *s) {
+    s->sleep_short_count = __atomic_load_n(&g_game_sleep_short_count, __ATOMIC_RELAXED);
+    s->sleep_short_total_ns = __atomic_load_n(&g_game_sleep_short_total_ns, __ATOMIC_RELAXED);
+    s->sleep_short_max_ns = __atomic_load_n(&g_game_sleep_short_max_ns, __ATOMIC_RELAXED);
+}
+
 static int waitdiag_session_clone(WaitDiagSession *dst, const WaitDiagSession *src) {
     waitdiag_session_init(dst);
     dst->hitches_seen = src->hitches_seen;
@@ -2178,6 +2198,9 @@ static int waitdiag_session_clone(WaitDiagSession *dst, const WaitDiagSession *s
     dst->sends_to_game_queue = src->sends_to_game_queue;
     dst->receives_captured = src->receives_captured;
     dst->jobs_captured = src->jobs_captured;
+    dst->sleep_short_count = src->sleep_short_count;
+    dst->sleep_short_total_ns = src->sleep_short_total_ns;
+    dst->sleep_short_max_ns = src->sleep_short_max_ns;
     if (src->hitch_count) {
         dst->hitches = (WaitDiagHitch *)malloc((size_t)src->hitch_count * sizeof *dst->hitches);
         if (!dst->hitches) return 0;
@@ -2206,6 +2229,7 @@ static void waitdiag_persist_export_locked(void) {
     memset(&copy, 0, sizeof copy);
     int ok = waitdiag_session_clone(&copy, &wait_diag_sess);
     if (!ok) return;
+    waitdiag_fill_sleep_short(&copy);
     char *out = waitdiag_session_export(&copy);
     waitdiag_session_free(&copy);
     if (!out) return;
@@ -2237,10 +2261,18 @@ char *kernel_waitdiag_export_summary(void) {
                        wait_diag_sess.sends_captured > 0 || wait_diag_sess.jobs_captured > 0;
     pthread_mutex_unlock(&wait_diag_lock);
 
+    uint64_t short_count = __atomic_load_n(&g_game_sleep_short_count, __ATOMIC_RELAXED);
     if (!has_session) {
-        if (!wait_diag_enabled())
-            return wait_diag_dup("wait_diag disabled: no session captured\n");
-        return wait_diag_dup("wait_diag enabled but no hitches > 50 ms recorded\n");
+        if (short_count == 0) {
+            if (!wait_diag_enabled())
+                return wait_diag_dup("wait_diag disabled: no session captured\n");
+            return wait_diag_dup("wait_diag enabled but no hitches > 50 ms recorded\n");
+        }
+        uint64_t short_total = __atomic_load_n(&g_game_sleep_short_total_ns, __ATOMIC_RELAXED);
+        uint64_t short_max = __atomic_load_n(&g_game_sleep_short_max_ns, __ATOMIC_RELAXED);
+        char *out = waitdiag_sleep_short_export(short_count, short_total, short_max);
+        if (!out) return wait_diag_dup("WAITDIAG export failed: out of memory\n");
+        return out;
     }
 
     WaitDiagSession copy;
@@ -2249,6 +2281,7 @@ char *kernel_waitdiag_export_summary(void) {
     int ok = waitdiag_session_clone(&copy, &wait_diag_sess);
     pthread_mutex_unlock(&wait_diag_lock);
     if (!ok) return wait_diag_dup("WAITDIAG export failed: out of memory\n");
+    waitdiag_fill_sleep_short(&copy);
     char *out = waitdiag_session_export(&copy);
     waitdiag_session_free(&copy);
     if (!out) return wait_diag_dup("WAITDIAG export failed: out of memory\n");
@@ -2589,6 +2622,12 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
                 lr2 = *(const uint64_t *)(uintptr_t)(fp + 8);
             }
         }
+        // Experimental (off by default): the game thread's 1 ms SleepThread at LR 0x8581f8
+        // becomes a 50 us nanosleep (50000 ns), independent of wait_diag and with the same
+        // core 0 release/acquire around the SVC; the game itself rechecks its queue.
+        bool shorten_game_sleep = settings_game_sleep_50us && settings_game_sleep_50us() && t_cur &&
+                                  t_cur == g_game_thread && lr == MAIN_BASE + 0x8581f8;
+        uint64_t sleep_ns = game_sleep_effective_ns(shorten_game_sleep, ns);
         if (t_cur) t_cur->wait_since = plat_now_ns();  // the thread is sleeping
         bool wait_diag_on = settings_wait_diag && settings_wait_diag();
         WaitDiagContext wait_diag_ctx = {0, 0, 0};
@@ -2631,7 +2670,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         // else: wait_diag off -> game_queue_empty stays -1 (unknown)
         uint64_t start = plat_now_ns();
         uint64_t slept = 0;
-        for (uint64_t end = start + (uint64_t)ns, now; !g_rt_unwind && (now = plat_now_ns()) < end;) {
+        for (uint64_t end = start + sleep_ns, now; !g_rt_unwind && (now = plat_now_ns()) < end;) {
             uint64_t d = end - now < 50000000 ? end - now : 50000000;
             struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)};
             nanosleep(&ts, NULL);
@@ -2641,6 +2680,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             slept += dt;
         }
         uint64_t actual = plat_now_ns() - start;
+        if (shorten_game_sleep) game_sleep_note_shortened(actual);
         if (wait_diag_on) wait_diag_record_sleep(ns, actual, lr, lr2, &wait_diag_ctx, game_queue_empty, game_queue_addr);
         if (slept) {
             thread_last_block_note(t_cur, FRAME_DIAG_BLOCK_SLEEP, slept);
@@ -2950,6 +2990,9 @@ void kernel_reset(void) {
     __atomic_store_n(&rt_wait_diag_pop_hook, NULL, __ATOMIC_RELEASE);
     __atomic_store_n(&rt_wait_diag_job_hook, NULL, __ATOMIC_RELEASE);
     __atomic_store_n(&g_wait_diag_job_active, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_game_sleep_short_count, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_game_sleep_short_total_ns, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_game_sleep_short_max_ns, 0, __ATOMIC_RELAXED);
     pthread_mutex_lock(&wait_diag_lock);
     wait_diag_reset_state_locked();
     pthread_mutex_unlock(&wait_diag_lock);

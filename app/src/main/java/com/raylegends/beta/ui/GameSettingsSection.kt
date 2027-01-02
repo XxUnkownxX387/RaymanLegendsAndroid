@@ -200,6 +200,7 @@ object GameSettingsSchema {
         "Système (expérimental)" to listOf(
             GSetting("sync_lag", "Décalage de synchro", "Compensation de latence.", false, GKind.BOOL, default = "1"),
             GSetting("wait_diag", "Diagnostic d'attente", "Enregistre SleepThread/WaitSynchronization et les jobs (top 10) pour les saccades > 50 ms.", false, GKind.BOOL, default = "0"),
+            GSetting("game_sleep_50us", "Sommeil jeu 50 µs", "Essai : au site 0x8581f8 du thread jeu, sommeil de 1 ms remplacé par 50 µs.", false, GKind.BOOL, default = "0"),
             GSetting("native_code", "Code natif du jeu", "Expérimental.", true, GKind.BOOL, default = "0"),
             GSetting("pipe_prewarm", "Préchauffage des pipelines", "Expérimental ; prochain chargement.", true, GKind.BOOL, default = "0"),
             GSetting("core_turns", "Tours par cœur (Switch)", "Expérimental.", true, GKind.BOOL, default = "0"),
