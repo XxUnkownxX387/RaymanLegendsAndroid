@@ -1748,11 +1748,12 @@ static uint64_t g_game_thread_queue_addr;
 // Futex-based wakeup for job polling (job_poll_fix).
 // The game thread waits on this futex at LR 0x8581f8 instead of SleepThread(1ms).
 // Job workers signal it via the push hook (0xa0cbf8) when they push to the game thread's queue.
+// Use plain variables with __atomic builtins (NDK clang doesn't support _Atomic for 64-bit).
 static pthread_mutex_t job_futex_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t job_futex_cv = PTHREAD_COND_INITIALIZER;
-static _Atomic uint32_t job_futex_wakeups_signal = 0;
-static _Atomic uint32_t job_futex_wakeups_timeout = 0;
-static _Atomic uint64_t job_futex_total_wait_ns = 0;
+static uint32_t job_futex_wakeups_signal = 0;
+static uint32_t job_futex_wakeups_timeout = 0;
+static uint64_t job_futex_total_wait_ns = 0;
 
 // Forward declaration for persistence function (called from wait_diag_finalize_frame).
 static void waitdiag_persist_export_locked(void);
