@@ -756,8 +756,13 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         add(&a, base[i]);
         add(&a, g->out);
         if (i == 1) { add(&a, "--hle"); add(&a, t.hle); }
-        if (i == 0)
+        if (i == 0) {
+            // WAITDIAG: hook the game's intrusive message queue push/pop (custom 0xa0cbf8 / 0xa0cc68) at
+            // their generated wrappers; the pointers are NULL unless the wait_diag setting is on.
+            add(&a, "--hook"); add(&a, "0x7000a0cbf8=rt_wait_diag_push_hook");
+            add(&a, "--hook"); add(&a, "0x7000a0cc68=rt_wait_diag_pop_hook");
             for (int k = 0; k < cm.nips; k++) { add(&a, "--ips"); add(&a, cm.ips[k]); }
+        }
         if (i >= 2) add(&a, "--sweep");
 #ifdef __ANDROID__
         add(&a, "--simd"); add(&a, "asm"); add(&a, "--dyn-base");  // (as android/build_gamelib.sh: the window moves)

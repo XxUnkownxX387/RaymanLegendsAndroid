@@ -51,6 +51,10 @@ struct KThread {
     const char *file_path; // path of the file operation in progress (0: none)
     uint64_t file_since;   // monotonic ns when the file operation started (0: none)
     uint32_t file_op;     // 0: none, 1: read, 2: write
+    // WAITDIAG: last completed block of this thread (0=none/unknown; kind = FrameDiagBlock + 1)
+    uint32_t last_block_kind;
+    uint64_t last_block_ns;
+    uint64_t last_block_end_ns;
 #ifdef __ANDROID__
     void *dcache;          // dispatch.c: this thread's guest -> host function cache (TLS is slow in a dlopened library)
     bool core0_held;       // kernel.c: this thread has its core's turn (core lock_core: the others of that core wait)
@@ -93,10 +97,12 @@ void kernel_game_activity(char *buf, size_t size);
 void kernel_game_last_block(char *buf, size_t size);
 // Note a completed block of the current thread when it is the main (game) thread.
 void kernel_game_block_note(int kind, uint64_t ns);
+// WAITDIAG: finalize the buffered wait events of a normal frame (period <= 50 ms).
+void kernel_wait_diag_frame(uint64_t frame, uint64_t period_ns);
 // Dump buffered wait diag data (SleepThread/WaitSynchronization) for a hitch > 50 ms.
 void kernel_wait_diag_dump(uint64_t frame, uint64_t period_ns, const char *frame_cause);
-// Export structured waitdiag summary for the full session (called from Java export).
-void kernel_waitdiag_export_summary(char *out, size_t out_size);
+// Export structured waitdiag summary for the full session (malloc'd, caller frees).
+char *kernel_waitdiag_export_summary(void);
 // File operation hooks (fs.c): caller is the thread inside the file operation.
 void kernel_file_begin(const char *path, uint32_t op);
 void kernel_file_end(void);

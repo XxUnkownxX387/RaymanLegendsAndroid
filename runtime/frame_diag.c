@@ -138,13 +138,6 @@ void frame_diag_hitch(uint64_t frame, uint64_t period_ns, uint64_t game_ns, uint
                       uint64_t gpu_ns, uint64_t blocked_ns, uint64_t vsync_ns, int present_interval,
                       const FrameDiagCounters *c) {
     if (period_ns <= FRAME_DIAG_HITCH_THRESHOLD_NS) return;
-    uint32_t n = atomic_fetch_add_explicit(&g_hitch_lines, 1u, memory_order_relaxed);
-    if (n >= FRAME_DIAG_HITCH_LIMIT) {
-        if (atomic_fetch_add_explicit(&g_hitch_suppressed, 1u, memory_order_relaxed) == 0)
-            LOG("[hitch] frame=%llu further frames over 25 ms suppressed (limit=%u); see exported log\n",
-                (unsigned long long)frame, FRAME_DIAG_HITCH_LIMIT);
-        return;
-    }
     double p_ms = (double)period_ns / 1e6;
     double game_ms = (double)game_ns / 1e6, render_ms = (double)render_ns / 1e6, gpu_ms = (double)gpu_ns / 1e6;
     double file_ms = (double)c->file_ns / 1e6;
@@ -176,8 +169,16 @@ void frame_diag_hitch(uint64_t frame, uint64_t period_ns, uint64_t game_ns, uint
         if (period_ns * 2u >= expected_ns * 3u) cause = "cadence";
     }
 
-    // Dump wait diag data for hitches > 50 ms (after cause is computed)
+    // WAITDIAG: every hitch > 50 ms is summarized and exported (no 25 ms log limit applies here).
     if (period_ns > 50000000ull) kernel_wait_diag_dump(frame, period_ns, cause);
+
+    uint32_t n = atomic_fetch_add_explicit(&g_hitch_lines, 1u, memory_order_relaxed);
+    if (n >= FRAME_DIAG_HITCH_LIMIT) {
+        if (atomic_fetch_add_explicit(&g_hitch_suppressed, 1u, memory_order_relaxed) == 0)
+            LOG("[hitch] frame=%llu further frames over 25 ms suppressed (limit=%u); see exported log\n",
+                (unsigned long long)frame, FRAME_DIAG_HITCH_LIMIT);
+        return;
+    }
 
     char wait_suffix[512] = "";
     if (blocked_ns >= 2000000ull || c->wait_ns[FRAME_DIAG_WAIT_GAME] >= 2000000ull ||
@@ -394,6 +395,9 @@ void frame_diag_frame(uint64_t frame, uint64_t period_ns, uint64_t game_ns, uint
     g_win.sum_gpu_ns += gpu_ns;
     g_win.sum_blocked_ns += blocked_ns;
     diag_add_counters(&g_win.c, c);
+    // Finalize WAITDIAG events of a normal frame (<= 50 ms); hitches are finalized by frame_diag_hitch
+    // with the frame's dominant cause.  No-op when wait_diag is off or period > 50 ms.
+    kernel_wait_diag_frame(frame, period_ns);
     if (now - g_win.start_ns >= FRAME_DIAG_SUMMARY_WINDOW_NS) {
         emit_summary(now);
         memset(&g_win, 0, sizeof g_win);

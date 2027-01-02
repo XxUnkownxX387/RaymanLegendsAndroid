@@ -652,6 +652,25 @@ def generate(name, nso, base, outdir, opts):
     print(f'{name}: {len(starts)} boundaries, {len(entries)} functions, {rounds} rounds, {dict(m.stats)}, '
           f'{time.time() - t0:.0f}s', file=sys.stderr)
 
+    hooks = {}
+    for spec in opts.hook or ():
+        if '=' not in spec:
+            sys.exit(f'--hook expects ADDR=SYM, got {spec!r}')
+        addr_s, sym = spec.split('=', 1)
+        try:
+            addr = int(addr_s, 0)
+        except ValueError:
+            sys.exit(f'--hook address is not an integer: {addr_s!r}')
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', sym):
+            sys.exit(f'--hook symbol is not a C identifier: {sym!r}')
+        if addr in hooks:
+            sys.exit(f'--hook {addr:#x} given twice')
+        if addr in hle:
+            sys.exit(f'--hook {addr:#x} is an HLE function, not recompiled code')
+        if addr not in entries:
+            sys.exit(f'--hook {addr:#x} is not a function entry of {name}')
+        hooks[addr] = sym
+
     os.makedirs(outdir, exist_ok=True)
     order = sorted(entries)
     if opts.limit:
@@ -670,6 +689,19 @@ def generate(name, nso, base, outdir, opts):
                 ci += 1
                 end, labels, tables = entries[a]
                 lines = m.emit_function(a, end, labels, tables, hle)
+                if a in hooks:
+                    # Hookable recompiled function: keep the lifted body in f_<a>_body and expose f_<a> as a
+                    # wrapper loading the runtime hook pointer (NULL when the diagnostic is off) atomically.
+                    sym = hooks[a]
+                    assert lines[0].startswith(f'void {fname(a)}(Cpu *c) {{'), lines[0]
+                    lines[0] = f'void {fname(a)}_body(Cpu *c) {{'
+                    lines += [
+                        f'void {fname(a)}(Cpu *c) {{',
+                        f'    void (*hook)(Cpu *, GuestFn) = __atomic_load_n(&{sym}, __ATOMIC_ACQUIRE);',
+                        '    if (hook) { hook(c, ' + fname(a) + '_body); return; }',
+                        f'    {fname(a)}_body(c);',
+                        '}',
+                    ]
                 r = getattr(m, '_refs', set())
                 m._refs = set()
             n = sum(len(l) + 1 for l in lines)
@@ -690,6 +722,8 @@ def generate(name, nso, base, outdir, opts):
             text += ['#include <setjmp.h>\njmp_buf *rt_setjmp_slot(Cpu *c, uint64_t gbuf);\n']
         text += [f'void {fname(r)}(Cpu *c);\n' for r in sorted(refs)]
         text += [f'void {sanitize(hle[a])}(Cpu *c);\n' for a in sorted(set(hle) & set(fns))]
+        for a in sorted(set(hooks) & set(fns)):
+            text += [f'extern __attribute__((visibility("default"))) void (*{hooks[a]})(Cpu *, GuestFn);\n']
         text += ['\n'.join(body), '\n']
         write_if_changed(path, ''.join(text))
         nchunks += 1
@@ -737,6 +771,8 @@ def main():
     ap.add_argument('--dyn-base', action='store_true',
                     help='Android: guest addresses relative to the window the runtime picks (lifter.gaddr)')
     ap.add_argument('--ips', action='append', help='a code mod\'s IPS patch for this module (runtime/codemods.c)')
+    ap.add_argument('--hook', action='append', metavar='ADDR=SYM',
+                    help='make the function at ADDR call the runtime hook pointer SYM(Cpu *, GuestFn)')
     ap.add_argument('--sweep', action='store_true', help='a code mod\'s module: a start after every terminator')
     args = ap.parse_args()
     lifter.DYN_BASE = args.dyn_base

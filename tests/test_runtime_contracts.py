@@ -763,7 +763,7 @@ class GameThreadActivityTests(unittest.TestCase):
 
 
 class WaitDiagInstrumentationTests(unittest.TestCase):
-    """Diagnostic d'attente : événements bornés en mémoire, thread/frame identifiés, dump > 50 ms."""
+    """Diagnostic d'attente : événements dynamiques, hooks push/pop, export v2 complet."""
 
     def test_frame_number_is_exposed_to_wait_events(self) -> None:
         fh = read(REPO_ROOT / "runtime" / "frame_diag.h")
@@ -785,6 +785,15 @@ class WaitDiagInstrumentationTests(unittest.TestCase):
         self.assertIn("frame_diag_set_frame(diag_frame + 1);", ex)
         self.assertLess(ex.index("frame_diag_set_frame(diag_frame + 1);"), ex.index("frame_diag_hitch(diag_frame,"))
 
+    def test_frame_diag_finalizes_wait_diag_for_normal_frames_and_all_hitches(self) -> None:
+        fc = read(REPO_ROOT / "runtime" / "frame_diag.c")
+        self.assertIn("kernel_wait_diag_frame(frame, period_ns);", fc)
+        # Every hitch > 50 ms reaches WAITDIAG even after the 25 ms [hitch] log limit.
+        hitch = fc[fc.index("void frame_diag_hitch("):fc.index("// ---------------------------------------------------------------- periodic summary")]
+        self.assertIn("if (period_ns > 50000000ull) kernel_wait_diag_dump(frame, period_ns, cause);", hitch)
+        self.assertLess(hitch.index("kernel_wait_diag_dump(frame, period_ns, cause);"),
+                        hitch.index("if (n >= FRAME_DIAG_HITCH_LIMIT) {"))
+
     def test_wait_events_carry_thread_game_flag_and_frame(self) -> None:
         kc = read(REPO_ROOT / "runtime" / "kernel.c")
         for token in (
@@ -798,8 +807,10 @@ class WaitDiagInstrumentationTests(unittest.TestCase):
             "e->tid = ctx->tid;",
             "e->frame = ctx->frame;",
             "e->game = ctx->game;",
-            # New structured log format for hitch summary (substring of the LOG call)
-            'game_sleep=%.1fms qempty=%d queue=%llx sends=%u sender_tid=%llu sender_lr=%llx latency=%.1fms sender_blocked=%s cause=%s',
+            # Structured [waitdiag] log format for hitches > 50 ms
+            '"[waitdiag] frame=%llu period=%.1fms cause=%s game_sleep=%.1fms qempty=%d queue=%llx sends=%u "',
+            '"sender_tid=%llu sender_lr=%llx latency=%.2fms latency_known=%u sender_blocked_kind=%s "',
+            '"sender_blocked_ms=%.1fms sender_blocked_age_ms=%.1fms frame_cause=%s\\n"',
         ):
             self.assertIn(token, kc)
         # The sleep start frame is captured before nanosleep (a sleep spanning a frame boundary stays attributed).
@@ -812,21 +823,44 @@ class WaitDiagInstrumentationTests(unittest.TestCase):
         # game_queue_empty: -1=unknown (init), 0=non-empty, 1=empty. Set only for target site with valid pointers.
         self.assertIn("int32_t game_queue_empty = -1;", sleep_case)
         self.assertIn("uint64_t game_queue_addr = 0;", sleep_case)
-        self.assertIn("if (wait_diag_ctx.game && t_cur && lr == 0x1008581f8) {", sleep_case)
+        # Dynamic window base is used on Android (GUEST_LO / MAIN_BASE), never the fixed desktop value.
+        self.assertIn("lr == MAIN_BASE + 0x8581f8", sleep_case)
+        self.assertNotIn("0x1008581f8", kc)
         # Guest pointer validation before dereferencing x19
         self.assertIn("game_ctx >= GUEST_LO && game_ctx < GUEST_HI", sleep_case)
         self.assertIn("queue_ptr_addr + 8 <= GUEST_HI", sleep_case)
         self.assertIn("queue_ptr >= GUEST_LO && queue_ptr < GUEST_HI", sleep_case)
         # Sets 1 (empty), 0 (non-empty), or -1 (unknown/invalid ptr)
         self.assertIn("game_queue_empty = 1;", sleep_case)
-        # 0 is set via ternary: game_queue_empty = (queue_head == 0) ? 1 : 0;
         self.assertIn("game_queue_empty = (queue_head == 0) ? 1 : 0;", sleep_case)
         self.assertIn("game_queue_empty = -1;", sleep_case)
-        # Updates global queue address for send tracking
-        self.assertIn("g_game_thread_queue_addr = game_queue_addr;", sleep_case)
+        # Updates global queue address for send tracking (atomic: read by hook threads)
+        self.assertIn("__atomic_store_n(&g_game_thread_queue_addr, game_queue_addr, __ATOMIC_RELEASE);", sleep_case)
         # No log line per SleepThread call.
-        self.assertNotIn("LOG(\"[sleep]", sleep_case)
-        self.assertNotIn("LOG(\"[waitdiag]", sleep_case)
+        self.assertNotIn('LOG("[sleep]', sleep_case)
+        self.assertNotIn('LOG("[waitdiag]', sleep_case)
+
+    def test_wait_diag_disabled_installs_nothing_and_reads_no_guest_memory(self) -> None:
+        kc = read(REPO_ROOT / "runtime" / "kernel.c")
+        # Hooks are NULL when the setting is off: kernel_init/reset and lazy SleepThread update.
+        self.assertIn("static void wait_diag_update_hooks(bool on) {", kc)
+        self.assertIn("__atomic_store_n(&rt_wait_diag_push_hook, on ? wait_diag_push_hook : NULL, __ATOMIC_RELEASE);", kc)
+        self.assertIn("__atomic_store_n(&rt_wait_diag_pop_hook, on ? wait_diag_pop_hook : NULL, __ATOMIC_RELEASE);", kc)
+        self.assertIn("wait_diag_update_hooks(wait_diag_on);", kc)
+        self.assertIn("__atomic_store_n(&rt_wait_diag_push_hook, NULL, __ATOMIC_RELEASE);", kc)
+        self.assertIn("__atomic_store_n(&rt_wait_diag_pop_hook, NULL, __ATOMIC_RELEASE);", kc)
+        self.assertIn("if (!wait_diag_enabled()) return wait_diag_dup(\"wait_diag disabled\\n\");", kc)
+        # Each hook checks the setting before reading Cpu/guest state, and calls the body unchanged.
+        for name in ("wait_diag_push_hook", "wait_diag_pop_hook"):
+            fn = kc[kc.index(f"static void {name}(Cpu *c, GuestFn body) {{"):]
+            fn = fn[:fn.index("\n}\n")]
+            self.assertIn("if (!wait_diag_enabled()) {", fn)
+            self.assertIn("body(c);", fn)
+            self.assertLess(fn.index("if (!wait_diag_enabled()) {"), fn.index("c->x["))
+        # SleepThread reads x19 only inside the wait_diag_on branch, after the target-LR check.
+        sleep_case = kc[kc.index("case 0x0B: {  // SleepThread"):kc.index("case 0x0C: {  // GetThreadPriority")]
+        self.assertLess(sleep_case.index("if (wait_diag_on) {"), sleep_case.index("t_cur->cpu.x[19]"))
+        self.assertLess(sleep_case.index("lr == MAIN_BASE + 0x8581f8"), sleep_case.index("t_cur->cpu.x[19]"))
 
     def test_sync_result_updates_its_own_thread_event_across_dumps(self) -> None:
         kc = read(REPO_ROOT / "runtime" / "kernel.c")
@@ -836,28 +870,83 @@ class WaitDiagInstrumentationTests(unittest.TestCase):
             "token = ((uint64_t)wait_diag_gen << 32) | idx;",
             "uint64_t wait_diag_token = wait_diag_record_sync(hs, count, timeout, lr, lr2);",
             "static void wait_diag_note_sync_result(uint64_t token, uint32_t signaled_handle, uint64_t wait_ns) {",
-            "if (gen == wait_diag_gen && idx < wait_diag_sync_count) {",
+            "if (gen == wait_diag_gen && idx < wait_diag_syncs.n) {",
             "wait_diag_note_sync_result(wait_diag_token, r == R_OK ? hs[*index] : 0, wait_ns);",
         ):
             self.assertIn(token, kc)
         # The old backward scan could attach a result to another thread's event.
         self.assertNotIn("for (int i = wait_diag_sync_count - 1; i >= 0; i--)", kc)
-        # The dump snapshots under the lock and clears the in-flight generation.
-        dump = kc[kc.index("void kernel_wait_diag_dump"):kc.index("// ------------------------------------------------------------------ wait synchronization")]
+        # Finalization takes buffered events under the lock and invalidates in-flight sync tokens.
+        fin = kc[kc.index("static void wait_diag_finalize_frame"):kc.index("void kernel_wait_diag_frame")]
         for token in (
-            "if (period_ns <= 50000000ull) return;",
             "pthread_mutex_lock(&wait_diag_lock);",
-            "memcpy(wait_diag_sleep_snap, wait_diag_sleep, sleep_n * sizeof wait_diag_sleep[0]);",
-            "memcpy(wait_diag_sync_snap, wait_diag_sync, sync_n * sizeof wait_diag_sync[0]);",
-            "wait_diag_sleep_count = 0;",
-            "wait_diag_sync_count = 0;",
+            "wait_diag_take_sleep(&wait_diag_sleeps, frame, &sleep_n);",
+            "wait_diag_take_sync(&wait_diag_syncs, frame, &sync_n);",
             "if (++wait_diag_gen == 0) wait_diag_gen = 1;",
+            "wait_diag_take_sends(&wait_diag_sends, frame, &send_n);",
+            "wait_diag_take_recvs(&wait_diag_recvs, frame, &recv_n);",
             "pthread_mutex_unlock(&wait_diag_lock);",
+        ):
+            self.assertIn(token, fin)
+        dump = kc[kc.index("void kernel_wait_diag_frame("):kc.index("static char *wait_diag_dup")]
+        for token in (
+            "if (!wait_diag_enabled() || period_ns > 50000000ull) return;",
+            "void kernel_wait_diag_dump(uint64_t frame, uint64_t period_ns, const char *frame_cause) {",
+            "if (!wait_diag_enabled() || period_ns <= 50000000ull) return;",
+            "wait_diag_finalize_frame(frame, period_ns, frame_cause, true);",
         ):
             self.assertIn(token, dump)
         # No log call for WaitSynchronization per call; the debug env-only line stays gated.
         sync = kc[kc.index("static uint32_t svc_wait_synchronization"):kc.index("// ------------------------------------------------------------------ debug output")]
-        self.assertNotIn("LOG(\"[waitdiag]", sync)
+        self.assertNotIn('LOG("[waitdiag]', sync)
+
+    def test_no_guest_code_patching_or_fake_mprotect_hook(self) -> None:
+        kc = read(REPO_ROOT / "runtime" / "kernel.c")
+        self.assertNotIn("mprotect", kc)
+        self.assertNotIn("#include <sys/mman.h>", kc)
+        self.assertNotIn("0xdb9f00", kc)
+        self.assertNotIn("SendMessageQueue", kc)
+        # Hooks are runtime pointers exported from kernel.c for the generated wrappers.
+        self.assertIn('__attribute__((visibility("default"))) void (*rt_wait_diag_push_hook)(Cpu *, GuestFn) = NULL;', kc)
+        self.assertIn('__attribute__((visibility("default"))) void (*rt_wait_diag_pop_hook)(Cpu *, GuestFn) = NULL;', kc)
+
+    def test_generated_wrappers_hook_main_queue_push_and_pop(self) -> None:
+        gen = read(REPO_ROOT / "tools" / "gen.py")
+        for token in (
+            "ap.add_argument('--hook', action='append', metavar='ADDR=SYM',",
+            "if addr in hle:",
+            "if addr not in entries:",
+            "lines[0] = f'void {fname(a)}_body(Cpu *c) {{'",
+            "void (*hook)(Cpu *, GuestFn) = __atomic_load_n(&{sym}, __ATOMIC_ACQUIRE);",
+            "'    if (hook) { hook(c, ' + fname(a) + '_body); return; }'",
+            "extern __attribute__((visibility(\"default\"))) void (*{hooks[a]})(Cpu *, GuestFn);",
+        ):
+            self.assertIn(token, gen)
+        gb = read(REPO_ROOT / "runtime" / "gamebuild.c")
+        self.assertIn('add(&a, "--hook"); add(&a, "0x7000a0cbf8=rt_wait_diag_push_hook");', gb)
+        self.assertIn('add(&a, "--hook"); add(&a, "0x7000a0cc68=rt_wait_diag_pop_hook");', gb)
+        kc = read(REPO_ROOT / "runtime" / "kernel.c")
+        self.assertIn("lr == MAIN_BASE + 0x8581a4", kc)
+        self.assertIn("bool target_pop = t && t == g_game_thread && lr == MAIN_BASE + 0x8581a4 && queue_addr != 0;", kc)
+
+    def test_export_v2_is_dynamic_and_jni_matches_mainactivity(self) -> None:
+        kc = read(REPO_ROOT / "runtime" / "kernel.c")
+        self.assertIn("char *kernel_waitdiag_export_summary(void) {", kc)
+        self.assertIn("waitdiag_session_export(&copy)", kc)
+        self.assertIn("waitdiag_session_clone(&copy, &wait_diag_sess)", kc)
+        self.assertNotIn("WAIT_DIAG_MAX_HITCHES", kc)
+        self.assertNotIn("wait_diag_export_buf", kc)
+        andr = read(REPO_ROOT / "runtime" / "platform" / "android.c")
+        self.assertIn("JNIEXPORT jstring JNICALL Java_com_raylegends_beta_MainActivity_nativeWaitDiagExport(JNIEnv *env, jclass c) {", andr)
+        self.assertNotIn("Java_com_raylegends_beta_GameActivity_nativeWaitDiagExport", andr)
+        self.assertIn("char *s = kernel_waitdiag_export_summary();", andr)
+        self.assertIn("jstring out = (*env)->NewStringUTF(env, s);", andr)
+        self.assertIn("free(s);", andr)
+        self.assertNotIn("char buf[32768];", andr)
+        main = read(REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "raylegends" / "beta" / "MainActivity.kt")
+        self.assertIn("private external fun nativeWaitDiagExport(): String", main)
+        self.assertIn('writer.write("\\n===== WAITDIAG v2 =====\\n")', main)
+        self.assertIn("val waitDiagV2 = try { nativeWaitDiagExport() }", main)
 
     def test_export_keeps_bounded_waitdiag_section(self) -> None:
         main = read(REPO_ROOT / "app" / "src" / "main" / "java" / "com" / "raylegends" / "beta" / "MainActivity.kt")
