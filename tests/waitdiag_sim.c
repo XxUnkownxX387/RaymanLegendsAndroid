@@ -201,11 +201,74 @@ static void test_sends_not_to_game_queue_note(void) {
     waitdiag_session_free(&s);
 }
 
+static void test_job_top_ten_summary(void) {
+    WaitDiagSession s;
+    waitdiag_session_init(&s);
+    WaitDiagHitch h;
+    memset(&h, 0, sizeof h);
+    h.frame = 42;
+    h.period_ns = 60000000ull;
+    h.game_sleep_ns = 55000000ull;
+    h.qempty_dominant = 1;
+    h.game_queue_addr = 0x123450;
+    snprintf(h.frame_cause, sizeof h.frame_cause, "queue_empty");
+
+    // 11 distinct job functions, two jobs each, except the smallest (evicted from the top 10).
+    WaitDiagJobEvent jobs[22];
+    memset(jobs, 0, sizeof jobs);
+    for (int i = 0; i < 11; i++) {
+        for (int k = 0; k < 2; k++) {
+            WaitDiagJobEvent *e = &jobs[i * 2 + k];
+            e->frame = 42;
+            e->func_addr = 0x100000 + (uint64_t)i * 0x100;
+            e->tid = 95 + (k & 1);
+            uint64_t actual = i < 10 ? (uint64_t)(10 - i) * 1000000ull : 500000ull;
+            actual /= 2;
+            e->actual_ns = actual;
+            e->blocked_ns = i == 0 ? 1000000ull : 100000ull;
+            e->blocked_kind_ns[i == 0 ? WAITDIAG_BLOCK_CORE0 : WAITDIAG_BLOCK_SLEEP] = e->blocked_ns;
+            e->exec_ns = actual - e->blocked_ns;
+        }
+    }
+    waitdiag_aggregate_jobs(&h, jobs, 22);
+    check(h.jobs_count == 22, "all jobs counted");
+    check(h.job_top_count == WAITDIAG_JOB_TOP, "top 10 kept");
+    check(h.job_top[0].func_addr == 0x100000, "costliest function first");
+    check(h.job_top[0].count == 2, "same function jobs aggregated");
+    check(h.job_top[0].actual_ns == 10000000ull, "aggregate actual duration");
+    check(h.job_top[0].blocked_ns == 2000000ull, "aggregate blocked duration");
+    check(h.job_top[0].exec_ns == 8000000ull, "aggregate exec duration");
+    check(h.job_top[0].max_blocked_kind == WAITDIAG_BLOCK_CORE0, "core0 block reported");
+    check(h.job_top[9].func_addr == 0x100000 + 9 * 0x100, "10th function is rank 9");
+    int evicted = 1;
+    for (uint32_t i = 0; i < h.job_top_count; i++)
+        if (h.job_top[i].func_addr == 0x100000 + 10 * 0x100) evicted = 0;
+    check(evicted, "11th function excluded from top 10");
+
+    waitdiag_session_record_hitch(&s, &h);
+    s.jobs_captured = 22;
+    char *out = waitdiag_session_export(&s);
+    check(out != NULL, "job export allocated");
+    if (out) {
+        check(strstr(out, "[JOB_CONTROL] jobs_captured=22 hitches_with_jobs=1 top_functions=10") != NULL,
+              "job control line");
+        check(strstr(out, "[JOB_SUMMARY] frame=42 jobs=22 total_ms=") != NULL, "job summary per hitch");
+        check(count_occurrences(out, "[JOB_TOP]") == 10, "only top 10 job functions exported");
+        check(strstr(out, "func=100000 jobs=2") != NULL, "job function address and count");
+        check(strstr(out, "blocked_kinds=core0=2.00") != NULL, "blocked cause including core0");
+        check(strstr(out, "max_blocked_kind=core0") != NULL, "dominant blocked kind");
+        check(strstr(out, "func=100a00") == NULL, "evicted function absent from export");
+        free(out);
+    }
+    waitdiag_session_free(&s);
+}
+
 int main(void) {
     test_classification();
     test_no_sends_export();
     test_six_thousand_hitches_and_sender();
     test_sends_not_to_game_queue_note();
+    test_job_top_ten_summary();
     if (failures) {
         fprintf(stderr, "%d WAITDIAG_SIM FAILURE(S)\n", failures);
         return 1;

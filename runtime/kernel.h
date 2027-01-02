@@ -103,6 +103,10 @@ void kernel_wait_diag_frame(uint64_t frame, uint64_t period_ns);
 void kernel_wait_diag_dump(uint64_t frame, uint64_t period_ns, const char *frame_cause);
 // Export structured waitdiag summary for the full session (malloc'd, caller frees).
 char *kernel_waitdiag_export_summary(void);
+// WAITDIAG job measurement: 0 when off; jobs are only tracked when wait_diag is enabled.
+extern int g_wait_diag_job_active;
+extern __attribute__((visibility("default"))) void (*rt_wait_diag_job_hook)(Cpu *, GuestFn, uint64_t);
+void kernel_wait_diag_job_block(int kind, uint64_t ns);
 // File operation hooks (fs.c): caller is the thread inside the file operation.
 void kernel_file_begin(const char *path, uint32_t op);
 void kernel_file_end(void);

@@ -69,6 +69,8 @@ void frame_diag_block(FrameDiagBlock kind, uint64_t ns) {
     if ((unsigned)kind >= FRAME_DIAG_BLOCK_COUNT || !ns) return;
     tl_blocked_ns[kind] += ns;
     tl_blocked_n[kind]++;
+    if (__builtin_expect(__atomic_load_n(&g_wait_diag_job_active, __ATOMIC_RELAXED), 0))
+        kernel_wait_diag_job_block((int)kind, ns);
 }
 
 FrameDiagCounters frame_diag_take(void) {

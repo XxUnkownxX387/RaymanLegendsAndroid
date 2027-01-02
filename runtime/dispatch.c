@@ -255,16 +255,11 @@ static GuestFn dispatch_slow(Cpu *c) {
     return f;
 }
 
-#ifdef __ANDROID__
-__attribute__((noinline)) static void dispatch_miss(Cpu *c) {
-    GuestFn f = dispatch_slow(c);
-    __attribute__((musttail)) return f(c);
-}
-#endif
-
 // Always tail-calls, so chains of indirect jumps don't grow the host stack.
+// When wait_diag is active, the two job execution sites (JobThreads worker blr 0x857624 and game
+// thread synchronous wait blr 0x855e24) are measured around the call: the hook calls the function
+// itself and records its wall time and blocked time.  Off: a single predictable branch, no guest reads.
 #ifdef __ANDROID__
-// (the hit path without a stack frame or stack protector: the miss and the TLS cache are dispatch_miss's)
 __attribute__((no_stack_protector))
 #endif
 void rt_dispatch(Cpu *c) {
@@ -272,15 +267,26 @@ void rt_dispatch(Cpu *c) {
 #ifdef __ANDROID__
     KThread *t = c->thread;
     const DcEnt *dc;
-    if (__builtin_expect(t && (dc = t->dcache) && dc[h].addr == c->pc, 1)) {
-        GuestFn f = dc[h].fn;
-        __attribute__((musttail)) return f(c);
-    }
-    __attribute__((musttail)) return dispatch_miss(c);
+    GuestFn f;
+    if (__builtin_expect(t && (dc = t->dcache) && dc[h].addr == c->pc, 1))
+        f = dc[h].fn;
+    else
+        f = dispatch_slow(c);
 #else
     GuestFn f = dcache[h].addr == c->pc ? dcache[h].fn : dispatch_slow(c);
-    __attribute__((musttail)) return f(c);
 #endif
+    if (__builtin_expect(__atomic_load_n(&g_wait_diag_job_active, __ATOMIC_RELAXED), 0)) {
+        uint64_t lr = c->x[30];
+        if (lr == MAIN_BASE + 0x857628 || lr == MAIN_BASE + 0x855e28) {
+            void (*hook)(Cpu *, GuestFn, uint64_t) =
+                __atomic_load_n(&rt_wait_diag_job_hook, __ATOMIC_ACQUIRE);
+            if (hook) {
+                hook(c, f, c->pc);
+                return;
+            }
+        }
+    }
+    __attribute__((musttail)) return f(c);
 }
 
 // The host function at an HLE address (native.c native_hle_c: the slots are code there)

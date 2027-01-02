@@ -1164,3 +1164,21 @@ Replaces raw `[waitdiag] sleep[]`/`sync[]` dumps with structured analysis answer
 - `MainActivity.readPersistedWaitDiagV2()` fallback to `waitdiag-v2.txt`
 - `wait_diag disabled` message now distinguishes "no session" vs "disabled"
 
+
+---
+
+### JobThreads measurement (WAITDIAG v2, active only with wait_diag)
+
+- `rt_dispatch` (runtime/dispatch.c) intercepts the job execute indirect calls when
+  `g_wait_diag_job_active` is set: worker `blr` return address `MAIN_BASE+0x857628` and game-thread
+  synchronous executor `MAIN_BASE+0x855e28`. Off path: one predictable branch, no hook, no guest read.
+- `wait_diag_job_call` wraps the called job function and records its guest function address (`pc`),
+  actual wall duration, execution time (`actual - blocked`) and blocked time attributed by
+  `frame_diag_block` (sync/mutex/condvar/arbiter/sleep/core0/host/grid). Block attribution happens in
+  `kernel_wait_diag_job_block`, gated by the active flag, through per-thread job frames.
+- Raw job events are buffered per frame; normal frames (<= 50 ms) discard them. A hitch > 50 ms keeps
+  only `[JOB_SUMMARY]` and `[JOB_TOP]` for the 10 costliest functions by total wall time (rank,
+  function address, job count, total/avg/max duration, exec, blocked, per-cause breakdown incl.
+  core0). Persisted atomically in `waitdiag-v2.txt` like the rest of v2.
+- The job hook does not patch guest code (no mprotect/trampoline), does not alter SleepThread, and
+  is installed/removed with the existing push/pop hooks.

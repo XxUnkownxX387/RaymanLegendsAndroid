@@ -102,6 +102,33 @@ typedef struct {
     uint32_t matched;
 } WaitDiagReceiveEvent;
 
+// JobThreads measurement: every executed job is captured as a raw event with its guest function
+// address, wall duration, blocked time by cause and execution time (wall - blocked).  Normal frames
+// drop the raw events; a hitch > 50 ms keeps only the top WAITDIAG_JOB_TOP functions by total time.
+#define WAITDIAG_JOB_TOP 10
+
+typedef struct {
+    uint64_t frame;
+    uint64_t func_addr;
+    uint64_t tid;
+    uint64_t actual_ns;
+    uint64_t exec_ns;
+    uint64_t blocked_ns;
+    uint64_t blocked_kind_ns[WAITDIAG_BLOCK_COUNT];  // indexed by WAITDIAG_BLOCK_*
+} WaitDiagJobEvent;
+
+typedef struct {
+    uint64_t func_addr;
+    uint64_t count;
+    uint64_t actual_ns;
+    uint64_t exec_ns;
+    uint64_t blocked_ns;
+    uint64_t max_actual_ns;
+    uint64_t max_blocked_ns;
+    uint64_t blocked_kind_ns[WAITDIAG_BLOCK_COUNT];
+    uint32_t max_blocked_kind;
+} WaitDiagJobTop;
+
 typedef struct {
     uint64_t frame;
     uint64_t period_ns;
@@ -118,6 +145,12 @@ typedef struct {
     uint64_t send_receive_latency_ns;
     char frame_cause[32];
     WaitDiagCause cause;
+    uint64_t jobs_count;
+    uint64_t jobs_total_ns;
+    uint64_t jobs_exec_ns;
+    uint64_t jobs_blocked_ns;
+    uint32_t job_top_count;
+    WaitDiagJobTop job_top[WAITDIAG_JOB_TOP];
 } WaitDiagHitch;
 
 typedef struct {
@@ -148,6 +181,7 @@ typedef struct {
     uint64_t sends_captured;
     uint64_t sends_to_game_queue;
     uint64_t receives_captured;
+    uint64_t jobs_captured;
 } WaitDiagSession;
 
 // Single classification used by the hitch summary, cause totals and logs.
@@ -236,6 +270,76 @@ static inline void waitdiag_session_apply_send(WaitDiagSession *s, const WaitDia
         g->max_blocked_ns = e->sender_blocked_ns;
         g->max_blocked_kind = e->sender_blocked_kind;
     }
+}
+
+static inline int waitdiag_job_top_cmp(const void *pa, const void *pb) {
+    const WaitDiagJobTop *a = (const WaitDiagJobTop *)pa;
+    const WaitDiagJobTop *b = (const WaitDiagJobTop *)pb;
+    if (a->actual_ns != b->actual_ns) return a->actual_ns < b->actual_ns ? 1 : -1;
+    if (a->func_addr != b->func_addr) return a->func_addr < b->func_addr ? -1 : 1;
+    return 0;
+}
+
+// Aggregate the jobs of a hitch > 50 ms, keeping only the WAITDIAG_JOB_TOP costliest functions
+// (total wall time).  The caller's raw events are then discarded.
+static inline void waitdiag_aggregate_jobs(WaitDiagHitch *h, const WaitDiagJobEvent *jobs, uint32_t n) {
+    h->jobs_count = 0;
+    h->jobs_total_ns = 0;
+    h->jobs_exec_ns = 0;
+    h->jobs_blocked_ns = 0;
+    h->job_top_count = 0;
+    memset(h->job_top, 0, sizeof h->job_top);
+    if (!jobs || !n) return;
+
+    WaitDiagJobTop *agg = NULL;
+    uint32_t an = 0, cap = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const WaitDiagJobEvent *e = &jobs[i];
+        h->jobs_count++;
+        h->jobs_total_ns += e->actual_ns;
+        h->jobs_exec_ns += e->exec_ns;
+        h->jobs_blocked_ns += e->blocked_ns;
+        WaitDiagJobTop *a = NULL;
+        for (uint32_t j = 0; j < an; j++)
+            if (agg[j].func_addr == e->func_addr) {
+                a = &agg[j];
+                break;
+            }
+        if (!a) {
+            if (an == cap) {
+                uint32_t nc = cap ? cap * 2 : 16;
+                if (nc <= cap) continue;
+                WaitDiagJobTop *p = (WaitDiagJobTop *)realloc(agg, (size_t)nc * sizeof *p);
+                if (!p) continue;
+                agg = p;
+                cap = nc;
+            }
+            a = &agg[an++];
+            memset(a, 0, sizeof *a);
+            a->func_addr = e->func_addr;
+        }
+        a->count++;
+        a->actual_ns += e->actual_ns;
+        a->exec_ns += e->exec_ns;
+        a->blocked_ns += e->blocked_ns;
+        if (e->actual_ns > a->max_actual_ns) a->max_actual_ns = e->actual_ns;
+        if (e->blocked_ns > a->max_blocked_ns) a->max_blocked_ns = e->blocked_ns;
+        for (uint32_t k = 0; k < WAITDIAG_BLOCK_COUNT; k++)
+            a->blocked_kind_ns[k] += e->blocked_kind_ns[k];
+    }
+    if (an > 1) qsort(agg, an, sizeof *agg, waitdiag_job_top_cmp);
+    uint32_t top = an < WAITDIAG_JOB_TOP ? an : WAITDIAG_JOB_TOP;
+    for (uint32_t i = 0; i < top; i++) {
+        h->job_top[i] = agg[i];
+        uint64_t best = 0;
+        for (uint32_t k = 0; k < WAITDIAG_BLOCK_COUNT; k++)
+            if (agg[i].blocked_kind_ns[k] > best) {
+                best = agg[i].blocked_kind_ns[k];
+                h->job_top[i].max_blocked_kind = k;
+            }
+    }
+    h->job_top_count = top;
+    free(agg);
 }
 
 typedef struct {
@@ -342,6 +446,47 @@ static inline char *waitdiag_session_export(const WaitDiagSession *s) {
                               (unsigned long long)cause_count[c], (double)cause_ns[c] / 1e6);
     waitdiag_text_appendf(&t, " total=%u/%.1fms\n", s->hitch_count,
                           (double)total_period_ns / 1e6);
+
+    uint32_t hitches_with_jobs = 0;
+    for (uint32_t i = 0; i < s->hitch_count; i++)
+        if (s->hitches[i].jobs_count) hitches_with_jobs++;
+    waitdiag_text_appendf(&t, "[JOB_CONTROL] jobs_captured=%llu hitches_with_jobs=%u top_functions=%d\n",
+                          (unsigned long long)s->jobs_captured, hitches_with_jobs, WAITDIAG_JOB_TOP);
+    for (uint32_t i = 0; i < s->hitch_count; i++) {
+        const WaitDiagHitch *h = &s->hitches[i];
+        if (!h->jobs_count) continue;
+        waitdiag_text_appendf(&t,
+            "[JOB_SUMMARY] frame=%llu jobs=%llu total_ms=%.2f exec_ms=%.2f blocked_ms=%.2f\n",
+            (unsigned long long)h->frame, (unsigned long long)h->jobs_count,
+            (double)h->jobs_total_ns / 1e6, (double)h->jobs_exec_ns / 1e6,
+            (double)h->jobs_blocked_ns / 1e6);
+        uint32_t top = h->job_top_count < WAITDIAG_JOB_TOP ? h->job_top_count : WAITDIAG_JOB_TOP;
+        for (uint32_t j = 0; j < top; j++) {
+            const WaitDiagJobTop *g = &h->job_top[j];
+            char kinds[256];
+            size_t kl = 0;
+            kinds[0] = '\0';
+            for (uint32_t k = 1; k < WAITDIAG_BLOCK_COUNT; k++) {
+                if (!g->blocked_kind_ns[k]) continue;
+                int n = snprintf(kinds + kl, sizeof kinds - kl, "%s%s=%.2f",
+                                 kl ? "," : "", waitdiag_block_name(k),
+                                 (double)g->blocked_kind_ns[k] / 1e6);
+                if (n < 0 || (size_t)n >= sizeof kinds - kl) break;
+                kl += (size_t)n;
+            }
+            if (!kl) snprintf(kinds, sizeof kinds, "none");
+            double avg = g->count ? (double)g->actual_ns / (double)g->count / 1e6 : 0.0;
+            waitdiag_text_appendf(&t,
+                "[JOB_TOP] frame=%llu rank=%u func=%llx jobs=%llu total_ms=%.2f avg_ms=%.2f "
+                "max_ms=%.2f exec_ms=%.2f blocked_ms=%.2f max_blocked_ms=%.2f "
+                "max_blocked_kind=%s blocked_kinds=%s\n",
+                (unsigned long long)h->frame, j + 1, (unsigned long long)g->func_addr,
+                (unsigned long long)g->count, (double)g->actual_ns / 1e6, avg,
+                (double)g->max_actual_ns / 1e6, (double)g->exec_ns / 1e6,
+                (double)g->blocked_ns / 1e6, (double)g->max_blocked_ns / 1e6,
+                waitdiag_block_name(g->max_blocked_kind), kinds);
+        }
+    }
 
     waitdiag_text_appendf(&t, "[SENDER_TABLE] senders=%u sends_to_game_queue=%llu\n",
                           s->sender_count, (unsigned long long)s->sends_to_game_queue);

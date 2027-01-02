@@ -865,6 +865,64 @@ class WaitDiagInstrumentationTests(unittest.TestCase):
         self.assertLess(sleep_case.index("if (wait_diag_on) {"), sleep_case.index("t_cur->cpu.x[19]"))
         self.assertLess(sleep_case.index("lr == MAIN_BASE + 0x8581f8"), sleep_case.index("t_cur->cpu.x[19]"))
 
+    def test_job_measurement_is_wait_diag_only_and_generic(self) -> None:
+        kc = read(REPO_ROOT / "runtime" / "kernel.c")
+        kh = read(REPO_ROOT / "runtime" / "kernel.h")
+        dc = read(REPO_ROOT / "runtime" / "dispatch.c")
+        fc = read(REPO_ROOT / "runtime" / "frame_diag.c")
+        h = read(REPO_ROOT / "runtime" / "waitdiag.h")
+        for token in (
+            "extern int g_wait_diag_job_active;",
+            "extern __attribute__((visibility(\"default\"))) void (*rt_wait_diag_job_hook)(Cpu *, GuestFn, uint64_t);",
+            "void kernel_wait_diag_job_block(int kind, uint64_t ns);",
+        ):
+            self.assertIn(token, kh)
+        for token in (
+            "static void wait_diag_job_call(Cpu *c, GuestFn body, uint64_t func_addr) {",
+            "if (!wait_diag_enabled()) {",
+            "body(c);",
+            "jf->func_addr = func_addr;",
+            "jf->start_ns = plat_now_ns();",
+            "wait_diag_job_stack[i].blocked_ns[kind] += ns;",
+            "ev.actual_ns = actual;",
+            "ev.exec_ns = actual > ev.blocked_ns ? actual - ev.blocked_ns : 0;",
+            "WaitDiagJobVec_add(&wait_diag_jobs)",
+            "wait_diag_sess.jobs_captured++;",
+            "waitdiag_aggregate_jobs(&h, jobs, job_n);",
+            "wait_diag_take_jobs(&wait_diag_jobs, frame, &job_n);",
+            "__atomic_store_n(&rt_wait_diag_job_hook, on ? wait_diag_job_call : NULL, __ATOMIC_RELEASE);",
+            "__atomic_store_n(&g_wait_diag_job_active, on ? 1 : 0, __ATOMIC_RELEASE);",
+            "__atomic_store_n(&rt_wait_diag_job_hook, NULL, __ATOMIC_RELEASE);",
+            "__atomic_store_n(&g_wait_diag_job_active, 0, __ATOMIC_RELEASE);",
+        ):
+            self.assertIn(token, kc)
+        job = kc[kc.index("static void wait_diag_job_call("):]
+        job = job[:job.index("\n}\n")]
+        self.assertLess(job.index("if (!wait_diag_enabled()) {"), job.index("c->x[") if "c->x[" in job else len(job))
+        self.assertNotIn('LOG("[waitdiag]', job)
+        self.assertNotIn("job_poll_fix", kc)
+        self.assertNotIn("job_futex", kc)
+        # The dispatch hook only runs when active; off is one predictable branch and no guest read.
+        for token in (
+            "MAIN_BASE + 0x857628",
+            "MAIN_BASE + 0x855e28",
+            "__atomic_load_n(&g_wait_diag_job_active, __ATOMIC_RELAXED)",
+            "__atomic_load_n(&rt_wait_diag_job_hook, __ATOMIC_ACQUIRE)",
+            "hook(c, f, c->pc);",
+            "return f(c);",
+        ):
+            self.assertIn(token, dc)
+        self.assertLess(dc.index("__atomic_load_n(&g_wait_diag_job_active"),
+                        dc.index("uint64_t lr = c->x[30];"))
+        self.assertNotIn("mprotect", dc)
+        self.assertNotIn("mprotect", kc)
+        self.assertNotIn("#include <sys/mman.h>", kc)
+        # Block attribution is gated by the active flag; model keeps only top 10 per hitch.
+        self.assertIn("kernel_wait_diag_job_block((int)kind, ns);", fc)
+        self.assertLess(fc.index("g_wait_diag_job_active"), fc.index("kernel_wait_diag_job_block((int)kind, ns);"))
+        self.assertIn("#define WAITDIAG_JOB_TOP 10", h)
+        self.assertIn("WaitDiagJobTop job_top[WAITDIAG_JOB_TOP];", h)
+
     def test_sync_result_updates_its_own_thread_event_across_dumps(self) -> None:
         kc = read(REPO_ROOT / "runtime" / "kernel.c")
         for token in (

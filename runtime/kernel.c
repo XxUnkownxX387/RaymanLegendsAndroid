@@ -1688,10 +1688,12 @@ WAITDIAG_DEFINE_VEC(WaitDiagSleepVec, WaitDiagSleepEvent)
 WAITDIAG_DEFINE_VEC(WaitDiagSyncVec, WaitDiagSyncEvent)
 WAITDIAG_DEFINE_VEC(WaitDiagSendVec, WaitDiagSendEvent)
 WAITDIAG_DEFINE_VEC(WaitDiagReceiveVec, WaitDiagReceiveEvent)
+WAITDIAG_DEFINE_VEC(WaitDiagJobVec, WaitDiagJobEvent)
 WAITDIAG_DEFINE_TAKE(wait_diag_take_sleep, WaitDiagSleepVec, WaitDiagSleepEvent)
 WAITDIAG_DEFINE_TAKE(wait_diag_take_sync, WaitDiagSyncVec, WaitDiagSyncEvent)
 WAITDIAG_DEFINE_TAKE(wait_diag_take_sends, WaitDiagSendVec, WaitDiagSendEvent)
 WAITDIAG_DEFINE_TAKE(wait_diag_take_recvs, WaitDiagReceiveVec, WaitDiagReceiveEvent)
+WAITDIAG_DEFINE_TAKE(wait_diag_take_jobs, WaitDiagJobVec, WaitDiagJobEvent)
 
 // Fixed ring for pushes waiting for their pop (envoi -> réception latency).  O(1) on full:
 // drops the oldest entry instead of memmoving a large table on every push.
@@ -1740,18 +1742,33 @@ static WaitDiagSleepVec wait_diag_sleeps;
 static WaitDiagSyncVec wait_diag_syncs;
 static WaitDiagSendVec wait_diag_sends;
 static WaitDiagReceiveVec wait_diag_recvs;
+static WaitDiagJobVec wait_diag_jobs;
+
+// Per-thread stack of jobs currently executing (normally depth 0 or 1).  Blocking time reported by
+// frame_diag_block is attributed to every active job of this thread (including waits on core 0).
+#define WAITDIAG_JOB_DEPTH 4
+typedef struct {
+    uint64_t func_addr;
+    uint64_t start_ns;
+    uint64_t tid;
+    uint64_t blocked_ns[FRAME_DIAG_BLOCK_COUNT];
+} WaitDiagJobFrame;
+static __thread WaitDiagJobFrame wait_diag_job_stack[WAITDIAG_JOB_DEPTH];
+static __thread uint32_t wait_diag_job_depth;
 
 // Game thread's queue address (x19+504), captured by the target sleep site or the target pop.
 static uint64_t g_game_thread_queue_addr;
 
-// Futex-based wakeup for job polling (job_poll_fix).
 // Forward declaration for persistence function (called from wait_diag_finalize_frame).
 static void waitdiag_persist_export_locked(void);
 
 // Runtime hook pointers called by the generated wrappers for main's 0xa0cbf8 (push) and
-// 0xa0cc68 (pop).  NULL unless the wait_diag setting is active.
+// 0xa0cc68 (pop), and by rt_dispatch for job execute calls (0x857624 / 0x855e24).
+// NULL unless the wait_diag setting is active.
 __attribute__((visibility("default"))) void (*rt_wait_diag_push_hook)(Cpu *, GuestFn) = NULL;
 __attribute__((visibility("default"))) void (*rt_wait_diag_pop_hook)(Cpu *, GuestFn) = NULL;
+__attribute__((visibility("default"))) void (*rt_wait_diag_job_hook)(Cpu *, GuestFn, uint64_t) = NULL;
+int g_wait_diag_job_active;
 
 typedef struct {
     uint64_t tid;
@@ -1777,7 +1794,9 @@ static void wait_diag_reset_state_locked(void) {
     WaitDiagSyncVec_clear(&wait_diag_syncs);
     WaitDiagSendVec_clear(&wait_diag_sends);
     WaitDiagReceiveVec_clear(&wait_diag_recvs);
+    WaitDiagJobVec_clear(&wait_diag_jobs);
     wait_diag_pending_clear();
+    wait_diag_job_depth = 0;
     wait_diag_gen = 1;
     __atomic_store_n(&g_game_thread_queue_addr, 0, __ATOMIC_RELEASE);
     wait_diag_sess_ready = true;
@@ -1845,8 +1864,6 @@ static void wait_diag_push_hook(Cpu *c, GuestFn body) {
         wait_diag_pending_push(p);
     }
     pthread_mutex_unlock(&wait_diag_lock);
-
-    // job_poll_fix: signal the futex when a job worker pushes to the game thread's queue.
     body(c);
 }
 
@@ -1894,11 +1911,66 @@ static void wait_diag_pop_hook(Cpu *c, GuestFn body) {
     pthread_mutex_unlock(&wait_diag_lock);
 }
 
-// Install/clear the generated wrappers' hook pointers.  Called at kernel init/reset and lazily
-// from SleepThread when the setting becomes active.
+// Called by frame_diag_block for every completed block while tracking is active; attributes it to
+// the active job(s) of this thread (kernel waits, sleeps, host waits and core 0 turn waits).
+void kernel_wait_diag_job_block(int kind, uint64_t ns) {
+    if (!ns || kind < 0 || kind >= FRAME_DIAG_BLOCK_COUNT) return;
+    uint32_t d = wait_diag_job_depth;
+    if (d > WAITDIAG_JOB_DEPTH) d = WAITDIAG_JOB_DEPTH;
+    for (uint32_t i = 0; i < d; i++) wait_diag_job_stack[i].blocked_ns[kind] += ns;
+}
+
+// rt_dispatch hook around the job execute calls (worker blr 0x857624, game thread blr 0x855e24):
+// measures the real duration, execution time and blocked time by cause for one job.  Off: body is
+// called unchanged without reading any guest state.
+static void wait_diag_job_call(Cpu *c, GuestFn body, uint64_t func_addr) {
+    if (!wait_diag_enabled()) {
+        body(c);
+        return;
+    }
+    uint32_t d = wait_diag_job_depth;
+    if (d >= WAITDIAG_JOB_DEPTH) {
+        body(c);
+        return;
+    }
+    WaitDiagJobFrame *jf = &wait_diag_job_stack[d];
+    memset(jf, 0, sizeof *jf);
+    jf->func_addr = func_addr;
+    jf->start_ns = plat_now_ns();
+    jf->tid = t_cur ? t_cur->id : 0;
+    wait_diag_job_depth = d + 1;
+    body(c);
+    wait_diag_job_depth = d;
+    uint64_t end = plat_now_ns();
+    uint64_t actual = end >= jf->start_ns ? end - jf->start_ns : 0;
+    WaitDiagJobEvent ev;
+    memset(&ev, 0, sizeof ev);
+    ev.frame = frame_diag_current_frame();
+    ev.func_addr = jf->func_addr;
+    ev.tid = jf->tid;
+    ev.actual_ns = actual;
+    for (int k = 0; k < FRAME_DIAG_BLOCK_COUNT; k++) {
+        ev.blocked_ns += jf->blocked_ns[k];
+        ev.blocked_kind_ns[k + 1] = jf->blocked_ns[k];
+    }
+    ev.exec_ns = actual > ev.blocked_ns ? actual - ev.blocked_ns : 0;
+    pthread_mutex_lock(&wait_diag_lock);
+    wait_diag_ensure_ready_locked();
+    WaitDiagJobEvent *slot = WaitDiagJobVec_add(&wait_diag_jobs);
+    if (slot) {
+        *slot = ev;
+        wait_diag_sess.jobs_captured++;
+    }
+    pthread_mutex_unlock(&wait_diag_lock);
+}
+
+// Install/clear the generated wrappers' and dispatch's hook pointers.  Called at kernel init/reset
+// and lazily from SleepThread when the setting becomes active.
 static void wait_diag_update_hooks(bool on) {
     __atomic_store_n(&rt_wait_diag_push_hook, on ? wait_diag_push_hook : NULL, __ATOMIC_RELEASE);
     __atomic_store_n(&rt_wait_diag_pop_hook, on ? wait_diag_pop_hook : NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&rt_wait_diag_job_hook, on ? wait_diag_job_call : NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_wait_diag_job_active, on ? 1 : 0, __ATOMIC_RELEASE);
 }
 
 static void wait_diag_record_sleep(uint64_t req_ns, uint64_t actual_ns, uint64_t lr, uint64_t lr2,
@@ -1967,7 +2039,8 @@ static void wait_diag_finalize_frame(uint64_t frame, uint64_t period_ns, const c
     WaitDiagSyncEvent *syncs = NULL;
     WaitDiagSendEvent *sends = NULL;
     WaitDiagReceiveEvent *recvs = NULL;
-    uint32_t sleep_n = 0, sync_n = 0, send_n = 0, recv_n = 0;
+    WaitDiagJobEvent *jobs = NULL;
+    uint32_t sleep_n = 0, sync_n = 0, send_n = 0, recv_n = 0, job_n = 0;
 
     pthread_mutex_lock(&wait_diag_lock);
     wait_diag_ensure_ready_locked();
@@ -1978,6 +2051,7 @@ static void wait_diag_finalize_frame(uint64_t frame, uint64_t period_ns, const c
     }
     sends = wait_diag_take_sends(&wait_diag_sends, frame, &send_n);
     recvs = wait_diag_take_recvs(&wait_diag_recvs, frame, &recv_n);
+    jobs = wait_diag_take_jobs(&wait_diag_jobs, frame, &job_n);
     pthread_mutex_unlock(&wait_diag_lock);
 
     uint64_t qaddr = __atomic_load_n(&g_game_thread_queue_addr, __ATOMIC_ACQUIRE);
@@ -2054,6 +2128,7 @@ static void wait_diag_finalize_frame(uint64_t frame, uint64_t period_ns, const c
         h.frame_cause[sizeof h.frame_cause - 1] = '\0';
         cause = waitdiag_classify(h.frame_cause, period_ns, game_sleep_ns, qempty_dominant);
         h.cause = cause;
+        waitdiag_aggregate_jobs(&h, jobs, job_n);
         waitdiag_session_record_hitch(&wait_diag_sess, &h);
         waitdiag_persist_export_locked();
     }
@@ -2074,6 +2149,7 @@ static void wait_diag_finalize_frame(uint64_t frame, uint64_t period_ns, const c
     free(syncs);
     free(sends);
     free(recvs);
+    free(jobs);
 }
 
 void kernel_wait_diag_frame(uint64_t frame, uint64_t period_ns) {
@@ -2101,6 +2177,7 @@ static int waitdiag_session_clone(WaitDiagSession *dst, const WaitDiagSession *s
     dst->sends_captured = src->sends_captured;
     dst->sends_to_game_queue = src->sends_to_game_queue;
     dst->receives_captured = src->receives_captured;
+    dst->jobs_captured = src->jobs_captured;
     if (src->hitch_count) {
         dst->hitches = (WaitDiagHitch *)malloc((size_t)src->hitch_count * sizeof *dst->hitches);
         if (!dst->hitches) return 0;
@@ -2156,7 +2233,8 @@ static void waitdiag_persist_export_locked(void) {
 char *kernel_waitdiag_export_summary(void) {
     pthread_mutex_lock(&wait_diag_lock);
     wait_diag_ensure_ready_locked();
-    bool has_session = wait_diag_sess.hitch_count > 0 || wait_diag_sess.sender_count > 0 || wait_diag_sess.sends_captured > 0;
+    bool has_session = wait_diag_sess.hitch_count > 0 || wait_diag_sess.sender_count > 0 ||
+                       wait_diag_sess.sends_captured > 0 || wait_diag_sess.jobs_captured > 0;
     pthread_mutex_unlock(&wait_diag_lock);
 
     if (!has_session) {
@@ -2870,6 +2948,8 @@ void kernel_reset(void) {
     pthread_mutex_lock(&g_klock);
     __atomic_store_n(&rt_wait_diag_push_hook, NULL, __ATOMIC_RELEASE);
     __atomic_store_n(&rt_wait_diag_pop_hook, NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&rt_wait_diag_job_hook, NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_wait_diag_job_active, 0, __ATOMIC_RELEASE);
     pthread_mutex_lock(&wait_diag_lock);
     wait_diag_reset_state_locked();
     pthread_mutex_unlock(&wait_diag_lock);
