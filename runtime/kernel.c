@@ -35,7 +35,6 @@ static __thread KThread *t_cur;
 // Weak functions from settings.c (absent in tests).
 extern __attribute__((weak)) bool settings_core_turns(void);
 extern __attribute__((weak)) bool settings_wait_diag(void);
-extern __attribute__((weak)) bool settings_job_poll_fix(void);
 
 // The main (game) thread: what it is currently doing (kernel_game_activity).
 static KThread *g_game_thread;
@@ -1746,15 +1745,6 @@ static WaitDiagReceiveVec wait_diag_recvs;
 static uint64_t g_game_thread_queue_addr;
 
 // Futex-based wakeup for job polling (job_poll_fix).
-// The game thread waits on this futex at LR 0x8581f8 instead of SleepThread(1ms).
-// Job workers signal it via the push hook (0xa0cbf8) when they push to the game thread's queue.
-// Use plain variables with __atomic builtins (NDK clang doesn't support _Atomic for 64-bit).
-static pthread_mutex_t job_futex_m = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t job_futex_cv = PTHREAD_COND_INITIALIZER;
-static uint32_t job_futex_wakeups_signal = 0;
-static uint32_t job_futex_wakeups_timeout = 0;
-static uint64_t job_futex_total_wait_ns = 0;
-
 // Forward declaration for persistence function (called from wait_diag_finalize_frame).
 static void waitdiag_persist_export_locked(void);
 
@@ -1857,14 +1847,6 @@ static void wait_diag_push_hook(Cpu *c, GuestFn body) {
     pthread_mutex_unlock(&wait_diag_lock);
 
     // job_poll_fix: signal the futex when a job worker pushes to the game thread's queue.
-    // This wakes the game thread from its futex wait at LR 0x8581f8 instead of waiting for the 1ms timeout.
-    // Works independently of wait_diag setting (only needs the push hook installed, which it is when wait_diag was ever on).
-    if (is_game_queue) {
-        pthread_mutex_lock(&job_futex_m);
-        pthread_cond_signal(&job_futex_cv);
-        pthread_mutex_unlock(&job_futex_m);
-    }
-
     body(c);
 }
 
@@ -2119,9 +2101,6 @@ static int waitdiag_session_clone(WaitDiagSession *dst, const WaitDiagSession *s
     dst->sends_captured = src->sends_captured;
     dst->sends_to_game_queue = src->sends_to_game_queue;
     dst->receives_captured = src->receives_captured;
-    dst->job_wakeups_signal = src->job_wakeups_signal;
-    dst->job_wakeups_timeout = src->job_wakeups_timeout;
-    dst->job_total_wait_ns = src->job_total_wait_ns;
     if (src->hitch_count) {
         dst->hitches = (WaitDiagHitch *)malloc((size_t)src->hitch_count * sizeof *dst->hitches);
         if (!dst->hitches) return 0;
@@ -2185,13 +2164,6 @@ char *kernel_waitdiag_export_summary(void) {
             return wait_diag_dup("wait_diag disabled: no session captured\n");
         return wait_diag_dup("wait_diag enabled but no hitches > 50 ms recorded\n");
     }
-
-    // Copy job_poll_fix atomic stats into the session before cloning
-    pthread_mutex_lock(&wait_diag_lock);
-    wait_diag_sess.job_wakeups_signal = __atomic_load_n(&job_futex_wakeups_signal, __ATOMIC_RELAXED);
-    wait_diag_sess.job_wakeups_timeout = __atomic_load_n(&job_futex_wakeups_timeout, __ATOMIC_RELAXED);
-    wait_diag_sess.job_total_wait_ns = __atomic_load_n(&job_futex_total_wait_ns, __ATOMIC_RELAXED);
-    pthread_mutex_unlock(&wait_diag_lock);
 
     WaitDiagSession copy;
     memset(&copy, 0, sizeof copy);
@@ -2581,65 +2553,14 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         // else: wait_diag off -> game_queue_empty stays -1 (unknown)
         uint64_t start = plat_now_ns();
         uint64_t slept = 0;
-
-        // job_poll_fix: at the job helper sleep site (LR 0x8581f8), wait on a futex signaled by the push hook
-        // when job workers push to the game thread's queue, with 1ms timeout as fallback.
-        // This replaces the 1ms SleepThread polling with immediate wakeup, reducing handoff latency.
-        // Disabled by default; experimental, crash risks (lost wakeups, deadlock, invalid pointers).
-        bool job_poll_fix_active = false;
-#ifdef __ANDROID__
-        if (settings_job_poll_fix && settings_job_poll_fix() && t_cur && t_cur == g_game_thread &&
-            lr == MAIN_BASE + 0x8581f8 && ns <= 2000000) {  // only for ~1ms sleeps at the target site
-            job_poll_fix_active = true;
-        }
-#endif
-
         for (uint64_t end = start + (uint64_t)ns, now; !g_rt_unwind && (now = plat_now_ns()) < end;) {
             uint64_t d = end - now < 50000000 ? end - now : 50000000;
-
-            if (job_poll_fix_active && d <= 1000000) {
-                // Wait on futex with 1ms timeout instead of nanosleep(1ms).
-                // The futex is signaled by wait_diag_push_hook when a job worker pushes to the game thread's queue.
-                struct timespec ts;
-                clock_gettime(CLOCK_REALTIME, &ts);
-                ts.tv_sec += 1;  // 1 second = 1,000,000,000 ns, but we want 1ms = 1,000,000 ns
-                ts.tv_nsec += 1000000;
-                if (ts.tv_nsec >= 1000000000) {
-                    ts.tv_sec++;
-                    ts.tv_nsec -= 1000000000;
-                }
-
-                uint64_t wait_start = plat_now_ns();
-                pthread_mutex_lock(&job_futex_m);
-                int rc = pthread_cond_timedwait(&job_futex_cv, &job_futex_m, &ts);
-                pthread_mutex_unlock(&job_futex_m);
-                uint64_t wait_elapsed = plat_now_ns() - wait_start;
-
-                // Track wakeup statistics
-                __atomic_fetch_add(&job_futex_total_wait_ns, wait_elapsed, __ATOMIC_RELAXED);
-                if (rc == 0) {
-                    __atomic_fetch_add(&job_futex_wakeups_signal, 1, __ATOMIC_RELAXED);
-                } else if (rc == ETIMEDOUT) {
-                    __atomic_fetch_add(&job_futex_wakeups_timeout, 1, __ATOMIC_RELAXED);
-                }
-
-                g_blocked_ns += wait_elapsed;
-                frame_diag_block(FRAME_DIAG_BLOCK_SLEEP, wait_elapsed);
-                slept += wait_elapsed;
-                now = plat_now_ns();
-                continue;  // re-check loop condition with updated time
-            }
-
-            if (!g_rt_unwind && plat_now_ns() < end) {
-                uint64_t remaining = end - plat_now_ns();
-                uint64_t sleep_ns = remaining < 50000000 ? remaining : 50000000;
-                struct timespec ts = {(time_t)(sleep_ns / 1000000000), (long)(sleep_ns % 1000000000)};
-                nanosleep(&ts, NULL);
-                uint64_t dt = plat_now_ns() - now;
-                g_blocked_ns += dt;
-                frame_diag_block(FRAME_DIAG_BLOCK_SLEEP, dt);
-                slept += dt;
-            }
+            struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)};
+            nanosleep(&ts, NULL);
+            uint64_t dt = plat_now_ns() - now;
+            g_blocked_ns += dt;
+            frame_diag_block(FRAME_DIAG_BLOCK_SLEEP, dt);
+            slept += dt;
         }
         uint64_t actual = plat_now_ns() - start;
         if (wait_diag_on) wait_diag_record_sleep(ns, actual, lr, lr2, &wait_diag_ctx, game_queue_empty, game_queue_addr);

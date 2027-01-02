@@ -148,10 +148,6 @@ typedef struct {
     uint64_t sends_captured;
     uint64_t sends_to_game_queue;
     uint64_t receives_captured;
-    // Job polling fix statistics (futex wakeups)
-    uint32_t job_wakeups_signal;
-    uint32_t job_wakeups_timeout;
-    uint64_t job_total_wait_ns;
 } WaitDiagSession;
 
 // Single classification used by the hitch summary, cause totals and logs.
@@ -297,14 +293,11 @@ static inline char *waitdiag_session_export(const WaitDiagSession *s) {
     waitdiag_text_appendf(&t, "===== WAITDIAG v2 =====\n");
     waitdiag_text_appendf(&t,
         "[EXPORT_CONTROL] hitches_seen=%llu hitches_summarized=%u sends_captured=%llu "
-        "sends_to_game_queue=%llu receives_captured=%llu "
-        "job_wakeups_signal=%u job_wakeups_timeout=%u job_total_wait_ms=%.2f\n",
+        "sends_to_game_queue=%llu receives_captured=%llu\n",
         (unsigned long long)s->hitches_seen, s->hitch_count,
         (unsigned long long)s->sends_captured,
         (unsigned long long)s->sends_to_game_queue,
-        (unsigned long long)s->receives_captured,
-        s->job_wakeups_signal, s->job_wakeups_timeout,
-        (double)s->job_total_wait_ns / 1e6);
+        (unsigned long long)s->receives_captured);
     waitdiag_text_appendf(&t,
         "[EXPORT_LEGEND] mesuré: frame/period/game_sleep/qempty(0|1)/queue/sends/sender_tid/lr/"
         "latency(latency_known=1)/sender_blocked_*(kind!=none); inconnu: qempty=-1, latency_known=0, "
