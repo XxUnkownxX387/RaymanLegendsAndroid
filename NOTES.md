@@ -1125,3 +1125,33 @@ Replaces raw `[waitdiag] sleep[]`/`sync[]` dumps with structured analysis answer
 
 **Validation:** Pointer checks at target LR (`MAIN_BASE + 0x8581f8`, game thread only, ns ≤ 2ms). No change to default behavior.
 
+---
+
+### Futex-based job polling fix (this commit)
+
+**Mechanism:** Replaces the 1ms `SleepThread` at LR `0x8581f8` with a `pthread_cond_timedwait` on a futex, signaled by the push hook (`0xa0cbf8`) when job workers push their idle notification node to the game thread's queue (`singleton+504`).
+
+**Implementation:**
+- `job_futex_m` / `job_futex_cv`: pthread mutex + condvar for the game thread to wait on
+- Push hook (`wait_diag_push_hook`): when pushing to the game thread's queue (captured via `g_game_thread_queue_addr`), signals the condvar via `pthread_cond_signal`
+- SleepThread case (`0x8581f8`): instead of `nanosleep(1ms)`, does `pthread_cond_timedwait` with 1ms timeout
+- Atomic counters: `job_futex_wakeups_signal`, `job_futex_wakeups_timeout`, `job_futex_total_wait_ns` — tracked per wakeup and exported in WAITDIAG v2 `[EXPORT_CONTROL]`
+
+**Advantages over yield-based approach:**
+- True immediate wakeup: game thread wakes within microseconds of job worker pushing, not after up to 1ms
+- No busy-spin: thread sleeps in kernel until signaled or timeout
+- No lost wakeups: condvar + mutex ensures signal is not missed between check and wait
+- Works with `wait_diag` disabled: push hook is installed when `wait_diag` was ever enabled (lazy init), futex signaling is unconditional
+
+**Export additions (`[EXPORT_CONTROL]`):**
+- `job_wakeups_signal=X` — wakeups by `pthread_cond_signal` (job worker finished)
+- `job_wakeups_timeout=Y` — wakeups by 1ms timeout (no worker finished in time)
+- `job_total_wait_ms=Z` — total time spent in futex wait
+
+**Documented crash risks (explicit in setting description):**
+- Deadlock if core 0 turns (`core_locks`) interact badly with condvar wait
+- Crash if guest pointers (x19, queue) become invalid during wait
+- Priority inversion if job worker runs at lower priority than game thread
+
+**Validation:** Pointer checks at target LR (`MAIN_BASE + 0x8581f8`, game thread only, ns ≤ 2ms). No change to default behavior.
+

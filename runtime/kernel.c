@@ -1745,6 +1745,15 @@ static WaitDiagReceiveVec wait_diag_recvs;
 // Game thread's queue address (x19+504), captured by the target sleep site or the target pop.
 static uint64_t g_game_thread_queue_addr;
 
+// Futex-based wakeup for job polling (job_poll_fix).
+// The game thread waits on this futex at LR 0x8581f8 instead of SleepThread(1ms).
+// Job workers signal it via the push hook (0xa0cbf8) when they push to the game thread's queue.
+static pthread_mutex_t job_futex_m = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t job_futex_cv = PTHREAD_COND_INITIALIZER;
+static _Atomic uint32_t job_futex_wakeups_signal = 0;
+static _Atomic uint32_t job_futex_wakeups_timeout = 0;
+static _Atomic uint64_t job_futex_total_wait_ns = 0;
+
 // Forward declaration for persistence function (called from wait_diag_finalize_frame).
 static void waitdiag_persist_export_locked(void);
 
@@ -1819,7 +1828,8 @@ static void wait_diag_push_hook(Cpu *c, GuestFn body) {
     wait_diag_ensure_ready_locked();
     wait_diag_sess.sends_captured++;
     uint64_t qnow = __atomic_load_n(&g_game_thread_queue_addr, __ATOMIC_ACQUIRE);
-    if (qnow == 0 || queue_addr == qnow) {
+    bool is_game_queue = (qnow == 0 || queue_addr == qnow);
+    if (is_game_queue) {
         WaitDiagSendEvent *e = WaitDiagSendVec_add(&wait_diag_sends);
         if (e) {
             e->timestamp_ns = now;
@@ -1844,6 +1854,16 @@ static void wait_diag_push_hook(Cpu *c, GuestFn body) {
         wait_diag_pending_push(p);
     }
     pthread_mutex_unlock(&wait_diag_lock);
+
+    // job_poll_fix: signal the futex when a job worker pushes to the game thread's queue.
+    // This wakes the game thread from its futex wait at LR 0x8581f8 instead of waiting for the 1ms timeout.
+    // Works independently of wait_diag setting (only needs the push hook installed, which it is when wait_diag was ever on).
+    if (is_game_queue) {
+        pthread_mutex_lock(&job_futex_m);
+        pthread_cond_signal(&job_futex_cv);
+        pthread_mutex_unlock(&job_futex_m);
+    }
+
     body(c);
 }
 
@@ -2098,6 +2118,9 @@ static int waitdiag_session_clone(WaitDiagSession *dst, const WaitDiagSession *s
     dst->sends_captured = src->sends_captured;
     dst->sends_to_game_queue = src->sends_to_game_queue;
     dst->receives_captured = src->receives_captured;
+    dst->job_wakeups_signal = src->job_wakeups_signal;
+    dst->job_wakeups_timeout = src->job_wakeups_timeout;
+    dst->job_total_wait_ns = src->job_total_wait_ns;
     if (src->hitch_count) {
         dst->hitches = (WaitDiagHitch *)malloc((size_t)src->hitch_count * sizeof *dst->hitches);
         if (!dst->hitches) return 0;
@@ -2161,6 +2184,13 @@ char *kernel_waitdiag_export_summary(void) {
             return wait_diag_dup("wait_diag disabled: no session captured\n");
         return wait_diag_dup("wait_diag enabled but no hitches > 50 ms recorded\n");
     }
+
+    // Copy job_poll_fix atomic stats into the session before cloning
+    pthread_mutex_lock(&wait_diag_lock);
+    wait_diag_sess.job_wakeups_signal = __atomic_load_n(&job_futex_wakeups_signal, __ATOMIC_RELAXED);
+    wait_diag_sess.job_wakeups_timeout = __atomic_load_n(&job_futex_wakeups_timeout, __ATOMIC_RELAXED);
+    wait_diag_sess.job_total_wait_ns = __atomic_load_n(&job_futex_total_wait_ns, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(&wait_diag_lock);
 
     WaitDiagSession copy;
     memset(&copy, 0, sizeof copy);
@@ -2551,8 +2581,10 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         uint64_t start = plat_now_ns();
         uint64_t slept = 0;
 
-        // job_poll_fix: at the job helper sleep site (LR 0x8581f8), replace 1ms sleep with short yield/retry
-        // to reduce handoff latency when job workers finish. Disabled by default; experimental, crash risks.
+        // job_poll_fix: at the job helper sleep site (LR 0x8581f8), wait on a futex signaled by the push hook
+        // when job workers push to the game thread's queue, with 1ms timeout as fallback.
+        // This replaces the 1ms SleepThread polling with immediate wakeup, reducing handoff latency.
+        // Disabled by default; experimental, crash risks (lost wakeups, deadlock, invalid pointers).
         bool job_poll_fix_active = false;
 #ifdef __ANDROID__
         if (settings_job_poll_fix && settings_job_poll_fix() && t_cur && t_cur == g_game_thread &&
@@ -2565,18 +2597,36 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             uint64_t d = end - now < 50000000 ? end - now : 50000000;
 
             if (job_poll_fix_active && d <= 1000000) {
-                // Short yield/retry loop: spin with sched_yield for up to ~200 us, then fall back to nanosleep.
-                // This reduces the latency between job worker finishing and game thread waking.
-                uint64_t yield_end = now + 200000;  // 200 us budget
-                for (int yield_iter = 0; yield_iter < 50 && !g_rt_unwind && plat_now_ns() < yield_end; yield_iter++) {
-                    sched_yield();
-                    uint64_t dt = plat_now_ns() - now;
-                    g_blocked_ns += dt;
-                    frame_diag_block(FRAME_DIAG_BLOCK_SLEEP, dt);
-                    slept += dt;
-                    now = plat_now_ns();
+                // Wait on futex with 1ms timeout instead of nanosleep(1ms).
+                // The futex is signaled by wait_diag_push_hook when a job worker pushes to the game thread's queue.
+                struct timespec ts;
+                clock_gettime(CLOCK_REALTIME, &ts);
+                ts.tv_sec += 1;  // 1 second = 1,000,000,000 ns, but we want 1ms = 1,000,000 ns
+                ts.tv_nsec += 1000000;
+                if (ts.tv_nsec >= 1000000000) {
+                    ts.tv_sec++;
+                    ts.tv_nsec -= 1000000000;
                 }
-                // After yield loop, continue to nanosleep for remaining time if any.
+
+                uint64_t wait_start = plat_now_ns();
+                pthread_mutex_lock(&job_futex_m);
+                int rc = pthread_cond_timedwait(&job_futex_cv, &job_futex_m, &ts);
+                pthread_mutex_unlock(&job_futex_m);
+                uint64_t wait_elapsed = plat_now_ns() - wait_start;
+
+                // Track wakeup statistics
+                __atomic_fetch_add(&job_futex_total_wait_ns, wait_elapsed, __ATOMIC_RELAXED);
+                if (rc == 0) {
+                    __atomic_fetch_add(&job_futex_wakeups_signal, 1, __ATOMIC_RELAXED);
+                } else if (rc == ETIMEDOUT) {
+                    __atomic_fetch_add(&job_futex_wakeups_timeout, 1, __ATOMIC_RELAXED);
+                }
+
+                g_blocked_ns += wait_elapsed;
+                frame_diag_block(FRAME_DIAG_BLOCK_SLEEP, wait_elapsed);
+                slept += wait_elapsed;
+                now = plat_now_ns();
+                continue;  // re-check loop condition with updated time
             }
 
             if (!g_rt_unwind && plat_now_ns() < end) {
