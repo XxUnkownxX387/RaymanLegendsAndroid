@@ -329,6 +329,22 @@ class MainActivity : Activity(), LauncherHost {
         return paths.filter { it.isFile }
     }
 
+    /** Read persisted WAITDIAG v2 export from waitdiag-v2.txt in the same locations as logs. */
+    private fun readPersistedWaitDiagV2(): String? {
+        val bases = listOfNotNull(getExternalFilesDir(null), filesDir)
+        val versions = listOf("", "v160", "v182", "v190")
+        for (base in bases) {
+            for (version in versions) {
+                val dir = if (version.isEmpty()) base else File(base, version)
+                val file = File(dir, "waitdiag-v2.txt")
+                if (file.isFile) {
+                    return try { file.readText() } catch (_: Exception) { null }
+                }
+            }
+        }
+        return null
+    }
+
     private fun isCrashMarker(line: String): Boolean {
         val t = line.trim()
         return t.startsWith("=====") && t.endsWith("=====")
@@ -424,7 +440,15 @@ class MainActivity : Activity(), LauncherHost {
         for (l in waitDiagLines) writer.write(l + "\n")
         writer.write("\n===== WAITDIAG v2 =====\n")
         val waitDiagV2 = try { nativeWaitDiagExport() } catch (e: UnsatisfiedLinkError) { "wait_diag not available" }
-        writer.write(waitDiagV2 + "\n")
+        // Fallback: if native export says disabled/no session, try reading persisted waitdiag-v2.txt
+        var finalWaitDiagV2 = waitDiagV2
+        if (waitDiagV2.startsWith("wait_diag disabled") || waitDiagV2 == "wait_diag not available") {
+            val persisted = readPersistedWaitDiagV2()
+            if (persisted != null) {
+                finalWaitDiagV2 = persisted
+            }
+        }
+        writer.write(finalWaitDiagV2 + "\n")
         writer.write("\n===== JAVA EXCEPTIONS =====\n")
         for (e in javaExceptions) writer.write(e + "\n")
         writer.close()

@@ -849,7 +849,10 @@ class WaitDiagInstrumentationTests(unittest.TestCase):
         self.assertIn("wait_diag_update_hooks(wait_diag_on);", kc)
         self.assertIn("__atomic_store_n(&rt_wait_diag_push_hook, NULL, __ATOMIC_RELEASE);", kc)
         self.assertIn("__atomic_store_n(&rt_wait_diag_pop_hook, NULL, __ATOMIC_RELEASE);", kc)
-        self.assertIn("if (!wait_diag_enabled()) return wait_diag_dup(\"wait_diag disabled\\n\");", kc)
+        # Export now allows session export even when wait_diag currently disabled; distinguishes no-session vs disabled.
+        self.assertIn("bool has_session = wait_diag_sess.hitch_count > 0", kc)
+        self.assertIn("wait_diag disabled: no session captured", kc)
+        self.assertIn("wait_diag enabled but no hitches", kc)
         # Each hook checks the setting before reading Cpu/guest state, and calls the body unchanged.
         for name in ("wait_diag_push_hook", "wait_diag_pop_hook"):
             fn = kc[kc.index(f"static void {name}(Cpu *c, GuestFn body) {{"):]

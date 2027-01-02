@@ -1049,3 +1049,79 @@ Replaces raw `[waitdiag] sleep[]`/`sync[]` dumps with structured analysis answer
 - GPU driver internals (would need GPU profiling)
 - Memory pressure / thermal throttling (separate metrics)
 
+---
+
+### Job system decoding & hitch mechanism (2027-01-02)
+
+**Static analysis of NSO `main` (`/tmp/main_image.bin`):**
+
+- `0x1960260` = GOT entry for global `G` (singleton job system pointer)
+- `0x8576f4`/`0x857734` = alloc/init of job system singleton
+- `0x857c6c` (called from `0x2898`) = job system init:
+  - Creates 2 worker threads `JobThread0`/`JobThread1` (descriptors at `singleton+8`, contexts at `singleton+16`)
+  - Queues: `singleton+504` (idle worker notification queue), `singleton+512` (pending jobs queue)
+  - Per-worker context (0x70 bytes): `+0`=current job, `+8`=EventType, `+64`=generation counter, `+72`=mask `1<<i`, `+80`=idle notification node
+  - Pushes initial idle node per worker to `singleton+504` via `0xa0cbf8` (LR `0x8576c4`), sets bit in `singleton+0x1f0`
+
+- `0x8575c0` (entry `0x857c54`) = `JobThread0`/`JobThread1` loop:
+  - `WaitEvent(ctx+8)`, `ClearEvent(ctx+8)`
+  - Executes jobs from local queue (`ctx`), decrements `singleton+0x70+8*idx` and `singleton+0x50`
+  - `pop(singleton+512)`: if node with ctx != 0, executes it; else pushes own idle node to `singleton+504` via `0xa0cbf8` (LR `0x8576c4`), ORs mask into `singleton+0x1f0`, loops
+
+- `0x85815c` = helper, called from `0x855dbc` (LR `0x855df0`/`0x855e70`):
+  - 8 × `YieldThread`
+  - If `singleton+0x1f0 == 0` (no idle worker notified) OR `singleton+0x50 == 0` (no pending jobs) → `SleepThread(1ms)` at `0x8581ec`
+  - Else `pop(singleton+504)`, clears worker mask bit, resets `ctx`, increments `ctx+64`, `SignalEvent(ctx+8)`
+  - If `pop` returns NULL → `SleepThread(1ms)` at `0x8581f8` (LR `MAIN_BASE+0x8581f8`)
+
+- `0x855bc4` = job submission: increments `singleton+0x50` and per-type counter, tries `pop(singleton+504)` for idle worker, else queues to `singleton+512`
+
+- `0x855dbc` = synchronous wait/execute by type/index: if counter != 0, calls helper (which does the 1ms polls), loops popping `singleton+512` and executing jobs
+
+**Measured hitch mechanism (from WAITDIAG v2 export):**
+- TIDs 95/96 = the 2 `JobThread0`/`JobThread1` workers
+- LR `0x1008576c4` = their push of idle notification node to `singleton+504` (after draining local queue and `singleton+512`)
+- 93 hitches of ~109ms with `game_sleep ~84ms` and ~108 sends from TIDs 95/96
+- Game thread in `0x855dbc` calls helper `0x85815c` which pays `SleepThread(1ms)` polls while waiting for idle workers to be notified
+- ~108 jobs/handoffs × ~0.8ms per poll ≈ 84ms of `game_sleep` inside ~109ms hitch
+- Recurrence every 3–6s = periodic job batches submitted by game (source not yet named statically)
+- 15/93 hitches have last sender blocked >50ms on core 0 (likely consequence/contention, not root cause)
+
+**LARECOMP_CORE_LOCKS / LARECOMP_TURN_PRIO analysis:**
+- `core_locks=1` default (core 0 only); `LARECOMP_CORE_LOCKS=<mask>` override; else `settings_core_turns()` → mask 7
+- `turn_prio` enabled by `LARECOMP_TURN_PRIO` else `(core_locks & ~1u) != 0` (off by default)
+- `core0_release/acquire` around blocking SVCs (includes `SleepThread` svc #0x0B)
+- No evidence these cause the ~109ms hitches; 15/93 senders blocked >50ms on core 0 is likely effect not cause
+
+---
+
+### WAITDIAG v2 export persistence & `wait_diag disabled` fix (this commit)
+
+**Problem:** `kernel_waitdiag_export_summary()` returned `wait_diag disabled` when called from `MainActivity` after game exit, because:
+- `MainActivity` recreated in new process → `settings_load()` not run → `g_settings.wait_diag = false`
+- But session data was captured in previous process (memory lost on process death)
+
+**Fixes:**
+1. `kernel_waitdiag_export_summary()`: exports captured session even if `wait_diag` currently disabled; distinguishes "no session" vs "disabled"
+2. `waitdiag_persist_export_locked()`: writes `waitdiag-v2.txt` atomically to data root after each hitch finalization
+3. `MainActivity.readPersistedWaitDiagV2()`: scans `diagnosticLogPaths()` + `GameIni.candidates()` locations for `waitdiag-v2.txt` as fallback
+4. Export now shows captured data even after process recreation
+
+---
+
+### Job polling fix trial (this commit)
+
+**New setting:** `job_poll_fix` (Settings > Système expérimental > "Correctif polling jobs")
+- **Default: OFF** (disabled by default)
+- **Description:** Replaces the 1ms `SleepThread` at job helper LR `0x8581f8` with a short `sched_yield` loop (~200µs budget, max 50 iterations) before falling back to `nanosleep`
+- **Target:** Game thread in `0x855dbc` → helper `0x85815c` → `SleepThread(1ms)` at `0x8581f8`
+- **Goal:** Reduce handoff latency when job workers finish (currently ~108 polls × 0.8ms = 84ms per hitch)
+
+**Documented crash risks (explicit in setting description):**
+- Busy-spin if job queue never drains (yield loop consumes CPU)
+- Race with job workers if yield doesn't reach safe point
+- Deadlock if core 0 turns (`core_locks`) interact badly with yield
+- Crash if guest pointers (x19, queue) become invalid during yield
+
+**Validation:** Pointer checks at target LR (`MAIN_BASE + 0x8581f8`, game thread only, ns ≤ 2ms). No change to default behavior.
+

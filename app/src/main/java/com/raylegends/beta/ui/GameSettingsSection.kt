@@ -200,6 +200,7 @@ object GameSettingsSchema {
         "Système (expérimental)" to listOf(
             GSetting("sync_lag", "Décalage de synchro", "Compensation de latence.", false, GKind.BOOL, default = "1"),
             GSetting("wait_diag", "Diagnostic d'attente", "Enregistre SleepThread/WaitSynchronization pour les saccades > 50 ms.", false, GKind.BOOL, default = "0"),
+            GSetting("job_poll_fix", "Correctif polling jobs", "Remplace le sleep 1 ms du helper de jobs par un yield court si jobs en attente. EXPÉRIMENTAL, DÉSACTIVÉ PAR DÉFAUT. Risques : busy-spin si file jamais vidée, race avec workers, deadlock si tours core 0, crash si pointeurs guest invalides.", true, GKind.BOOL, default = "0"),
             GSetting("native_code", "Code natif du jeu", "Expérimental.", true, GKind.BOOL, default = "0"),
             GSetting("pipe_prewarm", "Préchauffage des pipelines", "Expérimental ; prochain chargement.", true, GKind.BOOL, default = "0"),
             GSetting("core_turns", "Tours par cœur (Switch)", "Expérimental.", true, GKind.BOOL, default = "0"),

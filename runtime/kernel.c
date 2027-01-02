@@ -9,6 +9,7 @@
 #include "hle.h"
 #include "kernel.h"
 #include "waitdiag.h"
+#include "paths.h"
 
 // ------------------------------------------------------------------ results
 #undef R_OK
@@ -34,6 +35,7 @@ static __thread KThread *t_cur;
 // Weak functions from settings.c (absent in tests).
 extern __attribute__((weak)) bool settings_core_turns(void);
 extern __attribute__((weak)) bool settings_wait_diag(void);
+extern __attribute__((weak)) bool settings_job_poll_fix(void);
 
 // The main (game) thread: what it is currently doing (kernel_game_activity).
 static KThread *g_game_thread;
@@ -1743,6 +1745,9 @@ static WaitDiagReceiveVec wait_diag_recvs;
 // Game thread's queue address (x19+504), captured by the target sleep site or the target pop.
 static uint64_t g_game_thread_queue_addr;
 
+// Forward declaration for persistence function (called from wait_diag_finalize_frame).
+static void waitdiag_persist_export_locked(void);
+
 // Runtime hook pointers called by the generated wrappers for main's 0xa0cbf8 (push) and
 // 0xa0cc68 (pop).  NULL unless the wait_diag setting is active.
 __attribute__((visibility("default"))) void (*rt_wait_diag_push_hook)(Cpu *, GuestFn) = NULL;
@@ -2047,6 +2052,7 @@ static void wait_diag_finalize_frame(uint64_t frame, uint64_t period_ns, const c
         cause = waitdiag_classify(h.frame_cause, period_ns, game_sleep_ns, qempty_dominant);
         h.cause = cause;
         waitdiag_session_record_hitch(&wait_diag_sess, &h);
+        waitdiag_persist_export_locked();
     }
     pthread_mutex_unlock(&wait_diag_lock);
 
@@ -2113,13 +2119,52 @@ static int waitdiag_session_clone(WaitDiagSession *dst, const WaitDiagSession *s
     return 1;
 }
 
+// Write the WAITDIAG v2 export to a file atomically (for inter-process persistence).
+// Called after each hitch is finalized so the report survives process recreation.
+static void waitdiag_persist_export_locked(void) {
+    WaitDiagSession copy;
+    memset(&copy, 0, sizeof copy);
+    int ok = waitdiag_session_clone(&copy, &wait_diag_sess);
+    if (!ok) return;
+    char *out = waitdiag_session_export(&copy);
+    waitdiag_session_free(&copy);
+    if (!out) return;
+
+    const char *root = rt_data_root();
+    if (!root || !*root) {
+        free(out);
+        return;
+    }
+    char path[1024], tmp[1024];
+    snprintf(path, sizeof path, "%s/waitdiag-v2.txt", root);
+    snprintf(tmp, sizeof tmp, "%s/waitdiag-v2.txt.tmp", root);
+    FILE *f = fopen(tmp, "w");
+    if (f) {
+        fwrite(out, 1, strlen(out), f);
+        fclose(f);
+        rename(tmp, path);
+    }
+    free(out);
+}
+
 // Export the complete WAITDIAG v2 report (called from Java export).  The caller frees the result.
+// If wait_diag is currently disabled but a session was captured, export it anyway.
+// Returns NULL only on OOM; caller must free.
 char *kernel_waitdiag_export_summary(void) {
-    if (!wait_diag_enabled()) return wait_diag_dup("wait_diag disabled\n");
+    pthread_mutex_lock(&wait_diag_lock);
+    wait_diag_ensure_ready_locked();
+    bool has_session = wait_diag_sess.hitch_count > 0 || wait_diag_sess.sender_count > 0 || wait_diag_sess.sends_captured > 0;
+    pthread_mutex_unlock(&wait_diag_lock);
+
+    if (!has_session) {
+        if (!wait_diag_enabled())
+            return wait_diag_dup("wait_diag disabled: no session captured\n");
+        return wait_diag_dup("wait_diag enabled but no hitches > 50 ms recorded\n");
+    }
+
     WaitDiagSession copy;
     memset(&copy, 0, sizeof copy);
     pthread_mutex_lock(&wait_diag_lock);
-    wait_diag_ensure_ready_locked();
     int ok = waitdiag_session_clone(&copy, &wait_diag_sess);
     pthread_mutex_unlock(&wait_diag_lock);
     if (!ok) return wait_diag_dup("WAITDIAG export failed: out of memory\n");
@@ -2505,14 +2550,45 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         // else: wait_diag off -> game_queue_empty stays -1 (unknown)
         uint64_t start = plat_now_ns();
         uint64_t slept = 0;
+
+        // job_poll_fix: at the job helper sleep site (LR 0x8581f8), replace 1ms sleep with short yield/retry
+        // to reduce handoff latency when job workers finish. Disabled by default; experimental, crash risks.
+        bool job_poll_fix_active = false;
+#ifdef __ANDROID__
+        if (settings_job_poll_fix && settings_job_poll_fix() && t_cur && t_cur == g_game_thread &&
+            lr == MAIN_BASE + 0x8581f8 && ns <= 2000000) {  // only for ~1ms sleeps at the target site
+            job_poll_fix_active = true;
+        }
+#endif
+
         for (uint64_t end = start + (uint64_t)ns, now; !g_rt_unwind && (now = plat_now_ns()) < end;) {
             uint64_t d = end - now < 50000000 ? end - now : 50000000;
-            struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)};
-            nanosleep(&ts, NULL);
-            uint64_t dt = plat_now_ns() - now;
-            g_blocked_ns += dt;
-            frame_diag_block(FRAME_DIAG_BLOCK_SLEEP, dt);
-            slept += dt;
+
+            if (job_poll_fix_active && d <= 1000000) {
+                // Short yield/retry loop: spin with sched_yield for up to ~200 us, then fall back to nanosleep.
+                // This reduces the latency between job worker finishing and game thread waking.
+                uint64_t yield_end = now + 200000;  // 200 us budget
+                for (int yield_iter = 0; yield_iter < 50 && !g_rt_unwind && plat_now_ns() < yield_end; yield_iter++) {
+                    sched_yield();
+                    uint64_t dt = plat_now_ns() - now;
+                    g_blocked_ns += dt;
+                    frame_diag_block(FRAME_DIAG_BLOCK_SLEEP, dt);
+                    slept += dt;
+                    now = plat_now_ns();
+                }
+                // After yield loop, continue to nanosleep for remaining time if any.
+            }
+
+            if (!g_rt_unwind && plat_now_ns() < end) {
+                uint64_t remaining = end - plat_now_ns();
+                uint64_t sleep_ns = remaining < 50000000 ? remaining : 50000000;
+                struct timespec ts = {(time_t)(sleep_ns / 1000000000), (long)(sleep_ns % 1000000000)};
+                nanosleep(&ts, NULL);
+                uint64_t dt = plat_now_ns() - now;
+                g_blocked_ns += dt;
+                frame_diag_block(FRAME_DIAG_BLOCK_SLEEP, dt);
+                slept += dt;
+            }
         }
         uint64_t actual = plat_now_ns() - start;
         if (wait_diag_on) wait_diag_record_sleep(ns, actual, lr, lr2, &wait_diag_ctx, game_queue_empty, game_queue_addr);
